@@ -1,0 +1,30 @@
+diff --git a/src/algo.rs b/src/algo.rs
+index 650cffa..46239c9 100644
+--- a/src/algo.rs
++++ b/src/algo.rs
+@@ -59,10 +59,10 @@ impl Adler32 {
+ 
+         let (bytes, remainder) = bytes.split_at(bytes.len() - bytes.len() % 4);
+ 
+-        // iterate over 4 bytes at a time
+-        let chunk_iter = bytes.chunks_exact(CHUNK_SIZE);
+-        let remainder_chunk = chunk_iter.remainder();
+-        for chunk in chunk_iter {
++        // iterate over CHUNK_SIZE bytes at a time
++        let chunk_end = bytes.len() - bytes.len() % CHUNK_SIZE;
++        let (chunked_bytes, remainder_chunk) = bytes.split_at(chunk_end);
++        for chunk in chunked_bytes.chunks_exact(CHUNK_SIZE) {
+             for byte_vec in chunk.chunks_exact(4) {
+                 let val = U32X4::from(byte_vec);
+                 a_vec += val;
+@@ -123,8 +123,8 @@ impl U32X4 {
+ 
+ impl AddAssign<Self> for U32X4 {
+     fn add_assign(&mut self, other: Self) {
+-        for (s, o) in self.0.iter_mut().zip(other.0.iter()) {
+-            *s += o;
++        for i in 0..4 {
++            self.0[i] += other.0[i];
+         }
+     }
+ }
