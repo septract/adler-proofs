@@ -1,0 +1,443 @@
+import Adler.Funs
+
+/-! # Panic-freedom of `Adler32::compute` on all valid input slices
+
+Subsidiary lemmas (`compute_loopN_safe`, helper specs) are `sorry`'d.
+Main theorem `compute_no_panic` composes them without inline sorries. -/
+
+namespace Adler
+
+open Aeneas Aeneas.Std Result
+open algo.Adler32 (compute compute_loop0 compute_loop0_loop0 compute_loop1
+                   compute_loop2 compute_loop3 compute_loop4)
+
+abbrev MOD : Nat := 65521
+abbrev CHUNK_SIZE : Nat := 5552 * 4
+
+/-! ## Bounds helpers — exposed as `@[scalar_tac_simps]` so scalar_tac picks them up. -/
+
+/-- Element-wise bound predicate (abbrev → unfolds automatically for type matching). -/
+abbrev U32X4.allLt (v : algo.U32X4) (b : Nat) : Prop :=
+  (v.val[0]!).val < b ∧ (v.val[1]!).val < b ∧ (v.val[2]!).val < b ∧ (v.val[3]!).val < b
+
+theorem U32X4.allLt_repeat_zero (n : Nat) (hn : 0 < n) :
+    U32X4.allLt (Array.repeat 4#usize 0#u32) n := by
+  simp [U32X4.allLt, Array.repeat]; omega
+
+/-! ## Bridge helpers (sorry'd) — bridge per-index bounds to `Array.to_slice` element bounds. -/
+
+theorem allLt_to_iter_bound (v : algo.U32X4) (b : Nat)
+    (h0 : (v.val[0]).val < b) (h1 : (v.val[1]).val < b)
+    (h2 : (v.val[2]).val < b) (h3 : (v.val[3]).val < b) :
+    ((Array.to_slice v).val[0]!).val ≤ b ∧
+    ((Array.to_slice v).val[1]!).val ≤ b ∧
+    ((Array.to_slice v).val[2]!).val ≤ b ∧
+    ((Array.to_slice v).val[3]!).val ≤ b := by
+  have hlen : v.val.length = 4 := v.property
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [Array.val_to_slice] <;> omega
+
+/-- For the 4-array built by 3 sets on top of `b_vec3` (where `b_vec3[i] = b_vec2[i]*4`)
+    plus the +`(MOD - a_vec2[i])*i` adjustments at indices 1, 2, 3, each element ≤ 458643. -/
+theorem combine_iter_bound
+    (b_vec2 a_vec2 b_vec3 : algo.U32X4) (i14 i19 i24 : Std.U32)
+    (hbv0 : (b_vec2.val[0]).val < 65521) (hbv1 : (b_vec2.val[1]).val < 65521)
+    (hbv2 : (b_vec2.val[2]).val < 65521) (hbv3 : (b_vec2.val[3]).val < 65521)
+    (hav0 : (a_vec2.val[0]).val < 65521) (hav1 : (a_vec2.val[1]).val < 65521)
+    (hav2 : (a_vec2.val[2]).val < 65521) (hav3 : (a_vec2.val[3]).val < 65521)
+    (hbv3_0 : (b_vec3.val[0]).val = (b_vec2.val[0]).val * 4)
+    (hbv3_1 : (b_vec3.val[1]).val = (b_vec2.val[1]).val * 4)
+    (hbv3_2 : (b_vec3.val[2]).val = (b_vec2.val[2]).val * 4)
+    (hbv3_3 : (b_vec3.val[3]).val = (b_vec2.val[3]).val * 4)
+    (hi14 : i14.val = (b_vec2.val[1]).val * 4 + (65521 - (a_vec2.val[1]).val))
+    (hi19 : i19.val = (b_vec2.val[2]).val * 4 + (65521 - (a_vec2.val[2]).val) * 2)
+    (hi24 : i24.val = (b_vec2.val[3]).val * 4 + (65521 - (a_vec2.val[3]).val) * 3) :
+    ((Array.to_slice (((b_vec3.set 1#usize i14).set 2#usize i19).set 3#usize i24)).val[0]!).val ≤ 458643 ∧
+    ((Array.to_slice (((b_vec3.set 1#usize i14).set 2#usize i19).set 3#usize i24)).val[1]!).val ≤ 458643 ∧
+    ((Array.to_slice (((b_vec3.set 1#usize i14).set 2#usize i19).set 3#usize i24)).val[2]!).val ≤ 458643 ∧
+    ((Array.to_slice (((b_vec3.set 1#usize i14).set 2#usize i19).set 3#usize i24)).val[3]!).val ≤ 458643 := by
+  have hlen : b_vec3.val.length = 4 := b_vec3.property
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [Array.val_to_slice, Array.set_val_eq, List.getElem_set]
+  · omega
+  · omega
+  · omega
+  · omega
+
+/-! ## Helper specs (general-purpose, sorry'd) -/
+
+/-- `Slice.iter s` produces `⟨s, 0⟩`. -/
+@[step]
+theorem slice_iter_spec {T : Type} (s : Slice T) :
+    core.slice.Slice.iter s ⦃ iter => iter = ⟨s, 0⟩ ⦄ := by
+  unfold core.slice.Slice.iter; simp [WP.spec_ok]
+
+theorem List.toChunksExact_fst_length {α : Type} {n : Nat} (hn : 0 < n) (l : List α) :
+    (List.toChunksExact n hn l).1.length = l.length / n := by
+  unfold List.toChunksExact
+  by_cases h : l.length < n
+  · simp [h, Nat.div_eq_of_lt h]
+  · simp [h]
+    push_neg at h
+    have ih := toChunksExact_fst_length hn (l.drop n)
+    simp [ih, List.length_drop]
+    have hadd := Nat.add_div_right (l.length - n) hn
+    rw [Nat.sub_add_cancel h] at hadd
+    omega
+termination_by l.length
+decreasing_by simp [List.length_drop]; omega
+
+theorem List.toChunksExact_snd_length {α : Type} {n : Nat} (hn : 0 < n) (l : List α) :
+    (List.toChunksExact n hn l).2.length = l.length % n := by
+  unfold List.toChunksExact
+  by_cases h : l.length < n
+  · simp [h]; exact (Nat.mod_eq_of_lt h).symm
+  · simp [h]
+    push_neg at h
+    have ih := toChunksExact_snd_length hn (l.drop n)
+    simp [ih, List.length_drop]
+    have hmod := Nat.add_mod_right (l.length - n) n
+    rw [Nat.sub_add_cancel h] at hmod
+    omega
+termination_by l.length
+decreasing_by simp [List.length_drop]; omega
+
+/-- `chunks_exact` succeeds for positive chunk size. -/
+@[step]
+theorem chunks_exact_spec {T : Type} (s : Slice T) (chunk_size : Std.Usize)
+    (hn : 0 < chunk_size.val) :
+    core.slice.Slice.chunks_exact s chunk_size ⦃ iter =>
+      iter.chunks.length = s.val.length / chunk_size.val ∧
+      iter.remainder.val.length = s.val.length % chunk_size.val ⦄ := by
+  unfold core.slice.Slice.chunks_exact
+  simp [hn, WP.spec_ok]
+  refine ⟨?_, List.toChunksExact_snd_length hn s.val⟩
+  have := List.toChunksExact_fst_length hn s.val
+  simpa using this
+
+/-- `U32X4.rem_assign` by positive m: result element-wise < m.
+    New structure: rem_assign_loop is wrapped in `loop` combinator, body in a separate
+    `rem_assign_loop.body`. Each iteration: unfold loop + body, simp the iter.next, step the `%`. -/
+@[step]
+theorem U32X4_rem_assign_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val) :
+    algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign v m ⦃ v' => U32X4.allLt v' m.val ⦄ := by
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign
+  simp [Array.to_slice_mut, core.slice.Slice.iter_mut, lift]
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len, Array.to_slice]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  simp_all [Slice.setAtNat, Array.from_slice, U32X4.allLt]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> exact Nat.mod_lt _ hm
+
+/-- `U32X4.mul_assign` by k: each component = original × k (overflow check on all). -/
+@[step]
+theorem U32X4_mul_assign_spec (v : algo.U32X4) (k : Std.U32)
+    (h0 : (v.val[0]!).val * k.val ≤ Std.U32.max)
+    (h1 : (v.val[1]!).val * k.val ≤ Std.U32.max)
+    (h2 : (v.val[2]!).val * k.val ≤ Std.U32.max)
+    (h3 : (v.val[3]!).val * k.val ≤ Std.U32.max) :
+    algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign v k ⦃ v' =>
+      (v'.val[0]!).val = (v.val[0]!).val * k.val ∧
+      (v'.val[1]!).val = (v.val[1]!).val * k.val ∧
+      (v'.val[2]!).val = (v.val[2]!).val * k.val ∧
+      (v'.val[3]!).val = (v.val[3]!).val * k.val ⦄ := by
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign
+  simp [Array.to_slice_mut, core.slice.Slice.iter_mut, lift]
+  simp_all
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len, Array.to_slice]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  simp_all [Slice.setAtNat, Array.from_slice]
+  omega
+
+/-- `U32X4.add_assign`: each component is original + w (overflow check on all).
+    NOTE: the proof body needs more work — Range iter's `next` has nested
+    `Option.ofResult (... + ...)` that requires careful evaluation. -/
+@[step]
+theorem U32X4_add_assign_spec (v w : algo.U32X4)
+    (h0 : (v.val[0]!).val + (w.val[0]!).val ≤ Std.U32.max)
+    (h1 : (v.val[1]!).val + (w.val[1]!).val ≤ Std.U32.max)
+    (h2 : (v.val[2]!).val + (w.val[2]!).val ≤ Std.U32.max)
+    (h3 : (v.val[3]!).val + (w.val[3]!).val ≤ Std.U32.max) :
+    algo.U32X4.Insts.CoreOpsArithAddAssignU32X4.add_assign v w ⦃ v' =>
+      (v'.val[0]!).val = (v.val[0]!).val + (w.val[0]!).val ∧
+      (v'.val[1]!).val = (v.val[1]!).val + (w.val[1]!).val ∧
+      (v'.val[2]!).val = (v.val[2]!).val + (w.val[2]!).val ∧
+      (v'.val[3]!).val = (v.val[3]!).val + (w.val[3]!).val ⦄ := by
+  sorry
+
+/-! ## compute_loop_N specs (sorry'd) — postconditions designed for chaining. -/
+
+/-- Auxiliary for compute_loop4_safe: induction on bound `n`. -/
+private theorem compute_loop4_safe_aux (n : Nat) (iter : core.slice.iter.Iter Std.U8)
+    (a b : Std.U32) (hlen : iter.slice.val.length - iter.i ≤ n)
+    (ha : a.val + n * 255 ≤ Std.U32.max)
+    (hb : b.val + n * a.val + 255 * n * (n + 1) / 2 ≤ Std.U32.max) :
+    compute_loop4 iter a b ⦃ _ => True ⦄ := by
+  induction n generalizing iter a b with
+  | zero =>
+    have h : iter.i ≥ iter.slice.val.length := by omega
+    unfold algo.Adler32.compute_loop4
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len,
+          show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h, WP.spec_ok]
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop4
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len]
+    by_cases hlt : iter.i < iter.slice.val.length
+    · simp [hlt, lift]
+      have hbyte : (iter.slice.val[iter.i]).val ≤ 255 := by
+        have := (iter.slice.val[iter.i]).hBounds
+        simp [UScalarTy.numBits] at this
+        omega
+      step
+      step
+      apply ih
+      · simp; omega
+      · simp_all; scalar_tac +nonLin
+      · have htri : 255 * (k+1) * (k+1+1) / 2 = 255 * k * (k+1) / 2 + 255 * (k+1) := by
+          have h1 : 255 * (k+1) * (k+1+1) = 255 * k * (k+1) + 255 * (k+1) * 2 := by ring
+          rw [h1, Nat.add_mul_div_right _ _ (by omega : 0 < 2)]
+        simp only [show ∀ (x : Std.U8), (core.convert.num.FromU32U8.from x).val = x.val
+                   from fun x => by simp] at a1_post
+        rw [htri] at hb
+        generalize hbv : iter.slice.val[iter.i].val = byte_val at *
+        have key : ↑b1 + k * ↑a1 + 255*k*(k+1)/2
+                = ↑b + (k+1) * ↑a + (k+1) * byte_val + 255*k*(k+1)/2 := by
+          rw [b1_post, a1_post]; ring
+        rw [key]
+        have h_mul : (k+1) * byte_val ≤ 255 * (k+1) := by
+          have := Nat.mul_le_mul_left (k+1) hbyte
+          linarith
+        omega
+    · simp [hlt, WP.spec_ok]
+
+theorem compute_loop4_safe (iter : core.slice.iter.Iter Std.U8) (a b : Std.U32)
+    (hlen : iter.slice.val.length - iter.i ≤ 3)
+    (ha : a.val + 765 ≤ Std.U32.max)
+    (hb : b.val + 3 * a.val + 1530 ≤ Std.U32.max) :
+    compute_loop4 iter a b ⦃ _ => True ⦄ := by
+  apply compute_loop4_safe_aux 3 iter a b hlen
+  · scalar_tac
+  · scalar_tac
+
+/-- Tight inductive invariant: bound parametrized by `n` (the iter's remaining iters bound). -/
+private theorem compute_loop2_safe_aux (n : Nat) (iter : core.slice.iter.Iter Std.U32)
+    (a vmax : Std.U32)
+    (hlen : iter.slice.val.length - iter.i ≤ n)
+    (hv : ∀ i, iter.i ≤ i → i < iter.slice.val.length → (iter.slice.val[i]!).val ≤ vmax.val)
+    (ha : a.val + n * vmax.val ≤ Std.U32.max) :
+    compute_loop2 iter a ⦃ a' => a'.val ≤ a.val + n * vmax.val ⦄ := by
+  induction n generalizing iter a with
+  | zero =>
+    have h : iter.i ≥ iter.slice.val.length := by omega
+    unfold algo.Adler32.compute_loop2
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len,
+          show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h, WP.spec_ok]
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop2
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len]
+    by_cases hlt : iter.i < iter.slice.val.length
+    · simp [hlt]
+      have h_elem_bang : (iter.slice.val[iter.i]!).val ≤ vmax.val :=
+        hv iter.i (le_refl _) hlt
+      have h_elem : (iter.slice.val[iter.i]'hlt).val ≤ vmax.val := by
+        have heq : iter.slice.val[iter.i]'hlt = iter.slice.val[iter.i]! :=
+          (getElem!_pos iter.slice.val iter.i hlt).symm
+        rw [heq]; exact h_elem_bang
+      step
+      have h_a1_le : a1.val ≤ a.val + vmax.val := by
+        have ha1 := a1_post; have he := h_elem; omega
+      have h_succ_mul : (k + 1) * vmax.val = k * vmax.val + vmax.val := by ring
+      have h_a1_bnd : a1.val + k * vmax.val ≤ Std.U32.max := by
+        calc a1.val + k * vmax.val
+            ≤ (a.val + vmax.val) + k * vmax.val := by omega
+          _ = a.val + (k + 1) * vmax.val := by ring
+          _ ≤ Std.U32.max := ha
+      have ih_app : compute_loop2 { slice := iter.slice, i := iter.i + 1 } a1
+                    ⦃ a' => a'.val ≤ a1.val + k * vmax.val ⦄ := by
+        apply ih
+        · show iter.slice.val.length - (iter.i + 1) ≤ k; omega
+        · intro i hi hlt'
+          have hi_simp : iter.i + 1 ≤ i := hi
+          exact hv i (by omega) hlt'
+        · exact h_a1_bnd
+      have ⟨a', ha', hpa'⟩ := Aeneas.Std.WP.spec_imp_exists ih_app
+      apply Aeneas.Std.WP.exists_imp_spec
+      refine ⟨a', ha', ?_⟩
+      calc a'.val
+          ≤ a1.val + k * vmax.val := hpa'
+        _ ≤ (a.val + vmax.val) + k * vmax.val := by omega
+        _ = a.val + (k + 1) * vmax.val := by ring
+    · simp [hlt, WP.spec_ok]
+
+theorem compute_loop2_safe (iter : core.slice.iter.Iter Std.U32) (a : Std.U32)
+    (h_i0 : iter.i = 0)
+    (hlen : iter.slice.val.length - iter.i ≤ 4)
+    (hv0 : (iter.slice.val[0]!).val ≤ MOD ∧ (iter.slice.val[1]!).val ≤ MOD ∧
+           (iter.slice.val[2]!).val ≤ MOD ∧ (iter.slice.val[3]!).val ≤ MOD)
+    (ha : a.val + 4 * MOD ≤ Std.U32.max) :
+    compute_loop2 iter a ⦃ a' => a'.val ≤ a.val + 4 * MOD ⦄ := by
+  have h_vmax : (65521#u32).val = MOD := by rfl
+  have h_bnd : a.val + 4 * (65521#u32).val ≤ Std.U32.max := by rw [h_vmax]; exact ha
+  apply compute_loop2_safe_aux 4 iter a 65521#u32 hlen ?_ h_bnd
+  intro i hi hlt
+  rw [h_vmax]
+  have hi4 : i < 4 := by omega
+  match i, hi4 with
+  | 0, _ => exact hv0.1
+  | 1, _ => exact hv0.2.1
+  | 2, _ => exact hv0.2.2.1
+  | 3, _ => exact hv0.2.2.2
+
+/-- Tight inductive invariant for compute_loop3 (same shape as compute_loop2). -/
+private theorem compute_loop3_safe_aux (n : Nat) (iter : core.slice.iter.Iter Std.U32)
+    (b vmax : Std.U32)
+    (hlen : iter.slice.val.length - iter.i ≤ n)
+    (hv : ∀ i, iter.i ≤ i → i < iter.slice.val.length → (iter.slice.val[i]!).val ≤ vmax.val)
+    (hb : b.val + n * vmax.val ≤ Std.U32.max) :
+    compute_loop3 iter b ⦃ b' => b'.val ≤ b.val + n * vmax.val ⦄ := by
+  induction n generalizing iter b with
+  | zero =>
+    have h : iter.i ≥ iter.slice.val.length := by omega
+    unfold algo.Adler32.compute_loop3
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len,
+          show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h, WP.spec_ok]
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop3
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len]
+    by_cases hlt : iter.i < iter.slice.val.length
+    · simp [hlt]
+      have h_elem_bang : (iter.slice.val[iter.i]!).val ≤ vmax.val :=
+        hv iter.i (le_refl _) hlt
+      have h_elem : (iter.slice.val[iter.i]'hlt).val ≤ vmax.val := by
+        have heq : iter.slice.val[iter.i]'hlt = iter.slice.val[iter.i]! :=
+          (getElem!_pos iter.slice.val iter.i hlt).symm
+        rw [heq]; exact h_elem_bang
+      step
+      have h_b1_le : b1.val ≤ b.val + vmax.val := by
+        have hb1 := b1_post; have he := h_elem; omega
+      have h_b1_bnd : b1.val + k * vmax.val ≤ Std.U32.max := by
+        calc b1.val + k * vmax.val
+            ≤ (b.val + vmax.val) + k * vmax.val := by omega
+          _ = b.val + (k + 1) * vmax.val := by ring
+          _ ≤ Std.U32.max := hb
+      have ih_app : compute_loop3 { slice := iter.slice, i := iter.i + 1 } b1
+                    ⦃ b' => b'.val ≤ b1.val + k * vmax.val ⦄ := by
+        apply ih
+        · show iter.slice.val.length - (iter.i + 1) ≤ k; omega
+        · intro i hi hlt'
+          have hi_simp : iter.i + 1 ≤ i := hi
+          exact hv i (by omega) hlt'
+        · exact h_b1_bnd
+      have ⟨b', hb', hpb'⟩ := Aeneas.Std.WP.spec_imp_exists ih_app
+      apply Aeneas.Std.WP.exists_imp_spec
+      refine ⟨b', hb', ?_⟩
+      calc b'.val
+          ≤ b1.val + k * vmax.val := hpb'
+        _ ≤ (b.val + vmax.val) + k * vmax.val := by omega
+        _ = b.val + (k + 1) * vmax.val := by ring
+    · simp [hlt, WP.spec_ok]
+
+theorem compute_loop3_safe (iter : core.slice.iter.Iter Std.U32) (b vmax : Std.U32)
+    (h_i0 : iter.i = 0)
+    (hlen : iter.slice.val.length - iter.i ≤ 4)
+    (hv0 : (iter.slice.val[0]!).val ≤ vmax.val ∧ (iter.slice.val[1]!).val ≤ vmax.val ∧
+           (iter.slice.val[2]!).val ≤ vmax.val ∧ (iter.slice.val[3]!).val ≤ vmax.val)
+    (hb : b.val + 4 * vmax.val ≤ Std.U32.max) :
+    compute_loop3 iter b ⦃ b' => b'.val ≤ b.val + 4 * vmax.val ⦄ := by
+  apply compute_loop3_safe_aux 4 iter b vmax hlen ?_ hb
+  intro i hi hlt
+  have hi4 : i < 4 := by omega
+  match i, hi4 with
+  | 0, _ => exact hv0.1
+  | 1, _ => exact hv0.2.1
+  | 2, _ => exact hv0.2.2.1
+  | 3, _ => exact hv0.2.2.2
+
+theorem compute_loop1_safe (iter : core.slice.iter.ChunksExact Std.U8)
+    (a_vec b_vec : algo.U32X4)
+    (hlen : iter.chunks.length ≤ 5551)
+    (havec : U32X4.allLt a_vec MOD)
+    (hbvec : U32X4.allLt b_vec MOD) :
+    compute_loop1 iter a_vec b_vec ⦃ _ => True ⦄ := by
+  sorry
+
+theorem compute_loop0_safe (i : Std.Usize) (iter : core.slice.iter.ChunksExact Std.U8)
+    (a b : Std.U32) (a_vec b_vec : algo.U32X4)
+    (hi : i.val = CHUNK_SIZE)
+    (ha : a.val ≤ 65535)
+    (hb : b.val ≤ 65535)
+    (havec : U32X4.allLt a_vec MOD)
+    (hbvec : U32X4.allLt b_vec MOD) :
+    compute_loop0 i iter a b a_vec b_vec ⦃ p =>
+      p.1.val ≤ 65535 ∧ U32X4.allLt p.2.1 MOD ∧ U32X4.allLt p.2.2 MOD ⦄ := by
+  sorry
+
+/-! ## Main theorem -/
+
+set_option maxHeartbeats 4000000 in
+/-- `compute` doesn't panic on any input slice. -/
+theorem compute_no_panic (self : Adler32) (bytes : Slice Std.U8) :
+    algo.Adler32.compute self bytes ⦃ _ => True ⦄ := by
+  unfold algo.Adler32.compute
+  simp [lift, algo.Adler32.compute.MOD, algo.Adler32.compute.CHUNK_SIZE]
+  -- Phase 1: prep arithmetic (i2, i3, splits, i6, i7, chunk_end, chunks_exact)
+  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  -- Phase 2: compute_loop0
+  step with compute_loop0_safe
+  case havec => exact U32X4.allLt_repeat_zero _ (by decide)
+  case hbvec => exact U32X4.allLt_repeat_zero _ (by decide)
+  -- Phase 3: chunks_exact for remainder_chunk
+  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  -- Pre-establish cast bound BEFORE compute_loop1 so it's in scope for all subsequent
+  -- goals (including multiplication overflow side conds).
+  have h_rc_lt : remainder_chunk.val.length < 22208 := by simp_all; scalar_tac
+  have h_cast_rc : (UScalar.cast UScalarTy.U32 remainder_chunk.len).val < 22208 := by
+    rw [UScalar.cast_val_mod_pow_of_inBounds_eq]
+    · exact h_rc_lt
+    · simp [UScalarTy.numBits]; omega
+  -- Phase 4: compute_loop1. havec/hbvec auto-discharged from b1_post2/b1_post3.
+  step with compute_loop1_safe
+  case hlen => simp_all; scalar_tac +nonLin
+  -- Phase 5: i10 = cast * cast, b2 = b1 + i10, rem_assigns, mul_assign, combine + slice_iter
+  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  -- Phase 6: compute_loop2 (hlen, ha auto-discharge; hv0 via bridge helper)
+  step with compute_loop2_safe
+  case hv0 =>
+    exact allLt_to_iter_bound a_vec2 MOD a_vec2_post1 a_vec2_post2 a_vec2_post3 a_vec2_post4
+  -- Phase 7: slice.iter on a4, then compute_loop3
+  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  step with compute_loop3_safe (vmax := 458643#u32)
+  case hv0 =>
+    exact combine_iter_bound b_vec2 a_vec2 b_vec3 i14 i19 i24
+      b_vec2_post1 b_vec2_post2 b_vec2_post3 b_vec2_post4
+      a_vec2_post1 a_vec2_post2 a_vec2_post3 a_vec2_post4
+      b_vec3_post1 b_vec3_post2 b_vec3_post3 b_vec3_post4
+      i14_post i19_post i24_post
+  -- Phase 8: slice.iter on remainder, then compute_loop4
+  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  step with compute_loop4_safe
+  -- Phase 9: a6 % MOD, b5 % MOD, cast to U16, return ok
+  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+
+end Adler
