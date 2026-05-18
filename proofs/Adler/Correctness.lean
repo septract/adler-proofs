@@ -1143,11 +1143,35 @@ theorem toChunks_length_of_dvd (n : Nat) (hn : 0 < n) (xs : List Nat)
   -- num_chunks * n. The Lean stdlib lemma `List.toChunks_join` gives the flatten part.
   sorry
 
+/-- Invariant for `toChunks.go`: the result, when flattened, gives back
+    `acc.flatten ++ arr.toList ++ xs`. -/
+theorem toChunks_go_flatten (n : Nat) (xs : List Nat) (arr : Array Nat) (acc : Array (List Nat)) :
+    (List.toChunks.go n xs arr acc).flatten = acc.toList.flatten ++ arr.toList ++ xs := by
+  induction xs generalizing arr acc with
+  | nil =>
+    simp [List.toChunks.go]
+  | cons x xs ih =>
+    unfold List.toChunks.go
+    split
+    · -- arr.size = n case
+      rw [ih]
+      simp [Array.toList_push]
+    · -- arr.size ≠ n case
+      rw [ih]
+      simp [Array.toList_push]
+
 /-- `toChunks n` flattens back to the original (when n > 0). -/
 theorem toChunks_flatten_eq (n : Nat) (hn : 0 < n) (xs : List Nat) :
     (xs.toChunks n).flatten = xs := by
-  -- Standard Lean lemma; not currently exposed here.
-  sorry
+  match xs with
+  | [] => simp [List.toChunks]
+  | x :: xs' =>
+    match n, hn with
+    | 0, h => exact absurd h (by decide)
+    | k + 1, _ =>
+      simp [List.toChunks]
+      have := toChunks_go_flatten (k+1) xs' #[x] #[]
+      simpa using this
 
 /-- **Theorem 2** in full generality. -/
 theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8)
