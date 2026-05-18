@@ -2373,6 +2373,67 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
     · rw [getElem!_pos b_vec.val 1 (by omega)]; exact b1_post7
     · rw [getElem!_pos b_vec.val 2 (by omega)]; exact b1_post8
     · rw [getElem!_pos b_vec.val 3 (by omega)]; exact b1_post9
+  -- Phase 5: cast, mul, add, value-tracking rem_assigns, % MOD, mul_assign, set ops
+  repeat (first | step with U32X4_rem_assign_val_spec | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  -- Phase 6: compute_loop2 over a_vec2
+  step with compute_loop2_correct
+  case hv0 =>
+    have hav2_0 : (a_vec2.val[0]).val < 65521 := by
+      rw [a_vec2_post1]; exact Nat.mod_lt _ (by decide)
+    have hav2_1 : (a_vec2.val[1]).val < 65521 := by
+      rw [a_vec2_post2]; exact Nat.mod_lt _ (by decide)
+    have hav2_2 : (a_vec2.val[2]).val < 65521 := by
+      rw [a_vec2_post3]; exact Nat.mod_lt _ (by decide)
+    have hav2_3 : (a_vec2.val[3]).val < 65521 := by
+      rw [a_vec2_post4]; exact Nat.mod_lt _ (by decide)
+    exact allLt_to_iter_bound a_vec2 MOD hav2_0 hav2_1 hav2_2 hav2_3
+  -- Phase 7: slice.iter on a4, compute_loop3
+  repeat (first | step | simp_all | scalar_tac +nonLin)
+  step with compute_loop3_correct (vmax := 458643#u32)
+  case hv0 =>
+    have hav2_0 : (a_vec2.val[0]).val < 65521 := by
+      rw [a_vec2_post1]; exact Nat.mod_lt _ (by decide)
+    have hav2_1 : (a_vec2.val[1]).val < 65521 := by
+      rw [a_vec2_post2]; exact Nat.mod_lt _ (by decide)
+    have hav2_2 : (a_vec2.val[2]).val < 65521 := by
+      rw [a_vec2_post3]; exact Nat.mod_lt _ (by decide)
+    have hav2_3 : (a_vec2.val[3]).val < 65521 := by
+      rw [a_vec2_post4]; exact Nat.mod_lt _ (by decide)
+    have hbv2_0 : (b_vec2.val[0]).val < 65521 := by
+      rw [b_vec2_post1]; exact Nat.mod_lt _ (by decide)
+    have hbv2_1 : (b_vec2.val[1]).val < 65521 := by
+      rw [b_vec2_post2]; exact Nat.mod_lt _ (by decide)
+    have hbv2_2 : (b_vec2.val[2]).val < 65521 := by
+      rw [b_vec2_post3]; exact Nat.mod_lt _ (by decide)
+    have hbv2_3 : (b_vec2.val[3]).val < 65521 := by
+      rw [b_vec2_post4]; exact Nat.mod_lt _ (by decide)
+    -- b_vec3_postN are simplified through b_vec2_post; restate in b_vec2 form
+    have hbv3_0 : (b_vec3.val[0]).val = (b_vec2.val[0]).val * 4 := by
+      rw [b_vec3_post1, ← b_vec2_post1]
+    have hbv3_1 : (b_vec3.val[1]).val = (b_vec2.val[1]).val * 4 := by
+      rw [b_vec3_post2, ← b_vec2_post2]
+    have hbv3_2 : (b_vec3.val[2]).val = (b_vec2.val[2]).val * 4 := by
+      rw [b_vec3_post3, ← b_vec2_post3]
+    have hbv3_3 : (b_vec3.val[3]).val = (b_vec2.val[3]).val * 4 := by
+      rw [b_vec3_post4, ← b_vec2_post4]
+    have hi14' : i14.val = (b_vec2.val[1]).val * 4 + (65521 - (a_vec2.val[1]).val) := by
+      rw [i14_post, ← b_vec2_post2, ← a_vec2_post2]
+    have hi19' : i19.val = (b_vec2.val[2]).val * 4 + (65521 - (a_vec2.val[2]).val) * 2 := by
+      rw [i19_post, ← b_vec2_post3, ← a_vec2_post3]
+    have hi24' : i24.val = (b_vec2.val[3]).val * 4 + (65521 - (a_vec2.val[3]).val) * 3 := by
+      rw [i24_post, ← b_vec2_post4, ← a_vec2_post4]
+    exact combine_iter_bound b_vec2 a_vec2 b_vec3 i14 i19 i24
+      hbv2_0 hbv2_1 hbv2_2 hbv2_3 hav2_0 hav2_1 hav2_2 hav2_3
+      hbv3_0 hbv3_1 hbv3_2 hbv3_3
+      hi14' hi19' hi24'
+  -- Phase 8: slice.iter on remainder, compute_loop4
+  repeat (first | step | simp_all | scalar_tac +nonLin)
+  step with compute_loop4_correct
+  case hb =>
+    -- a5 ≤ 65536 + 4*65521; b4 ≤ 65521 + 4*458643; b4 + 3*a5 + 1530 < U32.max
+    sorry
+  -- Phase 9: final mods + casts
+  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
   sorry
 
 set_option maxHeartbeats 4000000 in
