@@ -1026,12 +1026,110 @@ its body and all helper lemmas. Built from:
 
 Estimated remaining effort for theorem 1: ~1000-1500 lines of Lean.
 
-## Theorem 1 stub -/
+## Theorem 1 — value-tracking specs for each compute_loopN -/
 
-/-! ### Theorem 1 — extraction faithfully tracks the pure model
+/-! ### compute_loop4 — trailing-byte loop
 
-The Aeneas-extracted `compute` returns `ok (a_final, b_final)` where the
-final `(a, b)` are exactly those produced by `compute_pure`. -/
+Mirrors `compute_loop4_safe_aux` from PanicFreedom.lean, with the
+postcondition strengthened to track `(a, b)` exactly as
+`trailing_step` foldl over the remaining bytes. -/
+
+/-- Helper: cast a U8 byte to U32 preserves its value. -/
+private theorem from_u32_u8_val (byte : Std.U8) :
+    (core.convert.num.FromU32U8.from byte).val = byte.val := by
+  simp
+
+/-- Inductive aux for `compute_loop4` value-tracking. Mirrors
+    `compute_loop4_safe_aux` with strengthened postcondition. -/
+private theorem compute_loop4_correct_aux (n : Nat)
+    (iter : core.slice.iter.Iter Std.U8) (a b : Std.U32)
+    (hlen : iter.slice.val.length - iter.i ≤ n)
+    (ha : a.val + n * 255 ≤ Std.U32.max)
+    (hb : b.val + n * a.val + 255 * n * (n + 1) / 2 ≤ Std.U32.max) :
+    compute_loop4 iter a b ⦃ p =>
+      (p.1.val, p.2.val) =
+        ((iter.slice.val.map (·.val)).drop iter.i).foldl trailing_step
+          (a.val, b.val) ⦄ := by
+  induction n generalizing iter a b with
+  | zero =>
+    have h : iter.i ≥ iter.slice.val.length := by omega
+    unfold algo.Adler32.compute_loop4
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len,
+          show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h, WP.spec_ok]
+    have hdrop : List.drop iter.i (iter.slice.val.map (·.val)) = [] := by
+      apply List.drop_eq_nil_of_le; simp; omega
+    rw [hdrop]; simp
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop4
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len]
+    by_cases hlt : iter.i < iter.slice.val.length
+    · simp [hlt, lift]
+      have hbyte : (iter.slice.val[iter.i]).val ≤ 255 := by
+        have := (iter.slice.val[iter.i]).hBounds
+        simp [UScalarTy.numBits] at this
+        omega
+      step
+      step
+      have htri : 255 * (k+1) * (k+1+1) / 2 = 255 * k * (k+1) / 2 + 255 * (k+1) := by
+        have h1 : 255 * (k+1) * (k+1+1) = 255 * k * (k+1) + 255 * (k+1) * 2 := by ring
+        rw [h1, Nat.add_mul_div_right _ _ (by omega : 0 < 2)]
+      have ih_app : compute_loop4 { slice := iter.slice, i := iter.i + 1 } a1 b1
+                    ⦃ p => (p.1.val, p.2.val) =
+                      ((iter.slice.val.map (·.val)).drop (iter.i + 1)).foldl trailing_step
+                        (a1.val, b1.val) ⦄ := by
+        apply ih
+        · show iter.slice.val.length - (iter.i + 1) ≤ k; omega
+        · simp_all; scalar_tac +nonLin
+        · simp only [show ∀ (x : Std.U8), (core.convert.num.FromU32U8.from x).val = x.val
+                     from fun x => by simp] at a1_post
+          rw [htri] at hb
+          generalize hbv : iter.slice.val[iter.i].val = byte_val at *
+          have key : ↑b1 + k * ↑a1 + 255*k*(k+1)/2
+                  = ↑b + (k+1) * ↑a + (k+1) * byte_val + 255*k*(k+1)/2 := by
+            rw [b1_post, a1_post]; ring
+          rw [key]
+          have h_mul : (k+1) * byte_val ≤ 255 * (k+1) := by
+            have := Nat.mul_le_mul_left (k+1) hbyte
+            linarith
+          omega
+      have ⟨p, hp, hpp⟩ := Aeneas.Std.WP.spec_imp_exists ih_app
+      apply Aeneas.Std.WP.exists_imp_spec
+      refine ⟨p, hp, ?_⟩
+      -- Goal: foldl trailing_step (a.val, b.val) (drop iter.i (slice.map ·.val))
+      -- The list at iter.i: slice.map ·.val drop iter.i = slice[i].val :: drop (i+1)
+      have hlt_map : iter.i < (iter.slice.val.map (·.val)).length := by simp; exact hlt
+      have h_drop : (iter.slice.val.map (·.val)).drop iter.i =
+                    (iter.slice.val.map (·.val))[iter.i] ::
+                    (iter.slice.val.map (·.val)).drop (iter.i + 1) :=
+        List.drop_eq_getElem_cons hlt_map
+      rw [h_drop]
+      simp only [List.foldl_cons]
+      rw [hpp]
+      simp only [from_u32_u8_val] at a1_post
+      have ha1 : a1.val = a.val + iter.slice.val[iter.i].val := a1_post
+      have hb1 : b1.val = b.val + a1.val := b1_post
+      simp only [List.getElem_map]
+      have : trailing_step (a.val, b.val) iter.slice.val[iter.i].val = (a1.val, b1.val) := by
+        simp [trailing_step, ha1, hb1]
+      rw [this]
+    · simp [hlt, WP.spec_ok]
+      have hdrop : List.drop iter.i (iter.slice.val.map (·.val)) = [] := by
+        apply List.drop_eq_nil_of_le; simp; omega
+      rw [hdrop]; simp
+
+theorem compute_loop4_correct (iter : core.slice.iter.Iter Std.U8) (a b : Std.U32)
+    (hlen : iter.slice.val.length - iter.i ≤ 3)
+    (ha : a.val + 765 ≤ Std.U32.max)
+    (hb : b.val + 3 * a.val + 1530 ≤ Std.U32.max) :
+    compute_loop4 iter a b ⦃ p =>
+      (p.1.val, p.2.val) =
+        ((iter.slice.val.map (·.val)).drop iter.i).foldl trailing_step
+          (a.val, b.val) ⦄ := by
+  apply compute_loop4_correct_aux 3 iter a b hlen
+  · scalar_tac
+  · scalar_tac
+
+/-! ### Theorem 1 — main statement (assembly TODO) -/
 
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
