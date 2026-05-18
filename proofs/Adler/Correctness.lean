@@ -1302,6 +1302,33 @@ def U32X4.toFin4 (v : algo.U32X4) : Fin 4 → Nat := fun i => (v.val[i.val]!).va
 /-- The byte-list for a U8 chunk (used in `inner_step`). -/
 def chunk_nat (c : Slice Std.U8) : List Nat := c.val.map (·.val)
 
+/-- `List.toChunksExact 4` of a length-divisible-by-4 list equals (as a chunking)
+    our structural `chunks4`, modulo a `List.map (·.val)`. -/
+theorem toChunksExact_4_eq_chunks4 : ∀ (xs : List Std.U8), xs.length % 4 = 0 →
+    (List.toChunksExact 4 (by decide) xs).1.map (List.map (·.val)) =
+    chunks4 (xs.map (·.val))
+  | [], _ => by simp [List.toChunksExact, chunks4]
+  | a :: b :: c :: d :: rest, hd => by
+    have h_rest_div : rest.length % 4 = 0 := by simp at hd; omega
+    have ih := toChunksExact_4_eq_chunks4 rest h_rest_div
+    unfold List.toChunksExact
+    have hlen : ¬ (a :: b :: c :: d :: rest).length < 4 := by simp
+    simp only [hlen, ↓reduceDIte]
+    show (List.take 4 (a :: b :: c :: d :: rest) ::
+          (List.toChunksExact 4 _ (List.drop 4 (a :: b :: c :: d :: rest))).1).map
+            (List.map (·.val))
+        = chunks4 ((a :: b :: c :: d :: rest).map (·.val))
+    have h_take : List.take 4 (a :: b :: c :: d :: rest) = [a, b, c, d] := by rfl
+    have h_drop : List.drop 4 (a :: b :: c :: d :: rest) = rest := by rfl
+    rw [h_take, h_drop]
+    simp only [List.map_cons, chunks4_cons4, List.map_nil]
+    rw [ih]
+  | [a], h => by simp at h
+  | [a, b], h => by simp at h
+  | [a, b, c], h => by simp at h
+termination_by xs => xs.length
+decreasing_by simp_wf; omega
+
 /-- For a length-4 chunk, `inner_step` reads exactly `(sub[0], sub[1], sub[2], sub[3])`. -/
 private theorem inner_step_unfold_len4 (av bv : Fin 4 → Nat) (sub : List Nat)
     (hlen : sub.length = 4) (i : Fin 4) :
