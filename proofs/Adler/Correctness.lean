@@ -267,6 +267,14 @@ theorem inner_loop_lane_eq (av₀ bv₀ : Fin 4 → Nat) (chunks : List (List Na
     simp [inner_step, trailing_step, imp_loop, List.foldl] at this ⊢
     convert this using 2
 
+/-- Single-chunk closed form: imperative loop on `[c0, c1, c2, c3]`. Foundation
+    for the vector→scalar identity. -/
+theorem imp_loop_four (a b c0 c1 c2 c3 : Nat) :
+    imp_loop (a, b) [c0, c1, c2, c3] =
+      (a + c0 + c1 + c2 + c3,
+       b + 4 * a + 4 * c0 + 3 * c1 + 2 * c2 + c3) := by
+  simp [imp_loop, trailing_step]; ring
+
 /-! ## Theorem 1 — extraction faithfully tracks the pure model
 
 The Aeneas-extracted `compute` returns `ok (a_final, b_final)` where the
