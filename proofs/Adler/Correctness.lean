@@ -1854,7 +1854,33 @@ private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
     · rw [hempty]
       simp only [List.map_nil, List.foldl_nil]
       refine ⟨hb, havec, hbvec, ?_, ?_, ?_⟩ <;> simp
-    · sorry
+    · obtain ⟨chunk, chunks, hchunks⟩ : ∃ chunk chunks, iter.chunks = chunk :: chunks := by
+        cases h_eq : iter.chunks
+        · exact absurd h_eq hempty
+        · exact ⟨_, _, rfl⟩
+      have hchunk_len : chunk.val.length = CHUNK_SIZE :=
+        hcl_outer chunk (by rw [hchunks]; exact List.mem_cons_self)
+      have hchunks_len : ∀ c ∈ chunks, c.val.length = CHUNK_SIZE := by
+        intro c hc; exact hcl_outer c (by rw [hchunks]; exact List.mem_cons_of_mem _ hc)
+      rw [hchunks]; simp
+      have hCS_lt : (CHUNK_SIZE : Nat) < 2 ^ UScalarTy.U32.numBits := by decide
+      have hcast : (UScalar.cast UScalarTy.U32 i).val = CHUNK_SIZE := by
+        rw [UScalar.cast_val_mod_pow_of_inBounds_eq]
+        · exact hi
+        · rw [hi]; exact hCS_lt
+      have hmax := Std.U32.max_eq
+      have hMOD_eq : algo.Adler32.compute.MOD.val = MOD := by simp [algo.Adler32.compute.MOD, MOD]
+      have hMOD_pos : 0 < algo.Adler32.compute.MOD.val := by rw [hMOD_eq]; decide
+      have hchunk_div : chunk.val.length % 4 = 0 := by rw [hchunk_len]; decide
+      step              -- chunks_exact chunk 4
+      step with compute_loop0_loop0_correct  -- inner loop with value tracking
+      step              -- cast i to U32
+      step              -- i1 * a
+      step              -- b + i2
+      step with U32X4_rem_assign_val_spec  -- a_vec2
+      step with U32X4_rem_assign_val_spec  -- b_vec2
+      step              -- b1 % MOD
+      sorry
 
 
 /-! ### Theorem 1 — main assembly
