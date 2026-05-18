@@ -510,6 +510,38 @@ theorem combine_b_correct (b w : Nat) (av bv : Fin 4 → Nat)
   have S_eq : av1 + 2 * av2 + 3 * av3 = av1 + 2 * av2 + 3 * av3 := rfl
   exact Nat.ModEq.add_right_cancel rfl step23
 
+/-- For chunks where every element has length 4, the flat sum equals the
+    sum over the four lanes. -/
+theorem flat_sum_eq_lane_sums (chunks : List (List Nat))
+    (h : ∀ c ∈ chunks, c.length = 4) :
+    chunks.flatten.sum =
+      (lane chunks ⟨0, by simp⟩).sum + (lane chunks ⟨1, by simp⟩).sum +
+      (lane chunks ⟨2, by simp⟩).sum + (lane chunks ⟨3, by simp⟩).sum := by
+  induction chunks with
+  | nil => simp [lane]
+  | cons c rest ih =>
+    have hc : c.length = 4 := h c List.mem_cons_self
+    have hrest : ∀ c' ∈ rest, c'.length = 4 :=
+      fun c' hc' => h c' (List.mem_cons_of_mem _ hc')
+    obtain ⟨c0, c1, c2, c3, rfl⟩ : ∃ c0 c1 c2 c3, c = [c0, c1, c2, c3] := by
+      match c, hc with | [c0, c1, c2, c3], _ => exact ⟨c0, c1, c2, c3, rfl⟩
+    -- Use lane_cons_of_len4 to peel off the head of each lane.
+    have l0 := lane_cons_of_len4 [c0, c1, c2, c3] rest hc ⟨0, by simp⟩
+    have l1 := lane_cons_of_len4 [c0, c1, c2, c3] rest hc ⟨1, by simp⟩
+    have l2 := lane_cons_of_len4 [c0, c1, c2, c3] rest hc ⟨2, by simp⟩
+    have l3 := lane_cons_of_len4 [c0, c1, c2, c3] rest hc ⟨3, by simp⟩
+    rw [List.flatten_cons, List.sum_append, l0, l1, l2, l3]
+    simp only [List.sum_cons]
+    -- After simp, [c0,c1,c2,c3][i] should reduce concretely.
+    have c0_eq : ([c0, c1, c2, c3] : List Nat)[0] = c0 := rfl
+    have c1_eq : ([c0, c1, c2, c3] : List Nat)[1] = c1 := rfl
+    have c2_eq : ([c0, c1, c2, c3] : List Nat)[2] = c2 := rfl
+    have c3_eq : ([c0, c1, c2, c3] : List Nat)[3] = c3 := rfl
+    rw [c0_eq, c1_eq, c2_eq, c3_eq]
+    rw [ih hrest]
+    simp [List.sum_nil]
+    ring
+
 /-- **Inner-loop + combine, starting from zero state.** Captures the case where
     the outer loop runs zero times and we just process `chunks` through the
     inner loop, then run the combination block. Result matches `imp_loop` on
@@ -542,14 +574,25 @@ theorem inner_combine_from_zero (a b : Nat) (chunks : List (List Nat))
   have h3 := inner_loop_zero_init chunks ⟨3, by simp⟩
   simp only at h_id_unmodded h0 h1 h2 h3
   refine ⟨?_, ?_⟩
-  · -- a_post % MOD = (imp_loop init flat).1 % MOD via inner_loop_zero_init + lane sums.
-    --
-    -- Chain: a + ∑ av_m[i] ≡ a + ∑ av[i] (mod MOD)
-    --                     = a + ∑ (lane i).sum                  [by inner_loop_zero_init]
-    --                     = a + chunks.flatten.sum              [by flat_sum_eq_lane_sums below]
-    --                     = (imp_loop (a, b) flat).1            [by imp_loop_fst]
-    -- The flat_sum_eq_lane_sums step needs induction on chunks (each 4 long).
-    sorry
+  · -- a_post % MOD = (imp_loop init flat).1 % MOD.
+    -- Use Nat.ModEq: each `av_i % MOD ≡ av_i`, so the sum-mods agree.
+    rw [imp_loop_fst, flat_sum_eq_lane_sums chunks h_size, ← h0.1, ← h1.1, ← h2.1, ← h3.1]
+    simp only [vec_mod]
+    -- Goal: (a + av₀%MOD + av₁%MOD + av₂%MOD + av₃%MOD) % MOD = (a + av₀ + av₁ + av₂ + av₃) % MOD
+    -- where av_i := (List.foldl inner_step _ chunks).1 ⟨i, _⟩
+    set av₀ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1 ⟨0, by simp⟩
+    set av₁ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1 ⟨1, by simp⟩
+    set av₂ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1 ⟨2, by simp⟩
+    set av₃ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1 ⟨3, by simp⟩
+    -- Prove via Nat.ModEq.
+    have m0 : av₀ % MOD ≡ av₀ [MOD MOD] := Nat.mod_modEq _ _
+    have m1 : av₁ % MOD ≡ av₁ [MOD MOD] := Nat.mod_modEq _ _
+    have m2 : av₂ % MOD ≡ av₂ [MOD MOD] := Nat.mod_modEq _ _
+    have m3 : av₃ % MOD ≡ av₃ [MOD MOD] := Nat.mod_modEq _ _
+    have main : (a + av₀ % MOD + av₁ % MOD + av₂ % MOD + av₃ % MOD) % MOD =
+                (a + av₀ + av₁ + av₂ + av₃) % MOD :=
+      (((Nat.ModEq.refl a).add m0).add m1 |>.add m2 |>.add m3)
+    rw [main]; ring_nf
   · -- b_post % MOD = (imp_loop init flat).2 % MOD via combine_b_correct.
     -- Have:    flat_weighted_sum_eq_lanes: 4*∑bv = ws(flat) + 1*av[1] + 2*av[2] + 3*av[3]
     -- Derive:  4*∑bv_m ≡ ws(flat) + 1*av_m[1] + 2*av_m[2] + 3*av_m[3] (mod MOD)
