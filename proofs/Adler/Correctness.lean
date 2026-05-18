@@ -1299,6 +1299,32 @@ remaining chunks (viewed as `List Nat` via `(·.val)`). -/
 /-- View a U32X4 as `Fin 4 → Nat` via element value. -/
 def U32X4.toFin4 (v : algo.U32X4) : Fin 4 → Nat := fun i => (v.val[i.val]!).val
 
+/-- Value-tracking spec for `rem_assign`: result element at i equals `v[i] % m`. -/
+theorem U32X4_rem_assign_val_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val) :
+    algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign v m ⦃ v' =>
+      (v'.val[0]!).val = (v.val[0]!).val % m.val ∧
+      (v'.val[1]!).val = (v.val[1]!).val % m.val ∧
+      (v'.val[2]!).val = (v.val[2]!).val % m.val ∧
+      (v'.val[3]!).val = (v.val[3]!).val % m.val ⦄ := by
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign
+  simp [Array.to_slice_mut, core.slice.Slice.iter_mut, lift]
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len, Array.to_slice]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  simp_all [Slice.setAtNat, Array.from_slice]
+  refine ⟨rfl, rfl, rfl⟩
+
 /-- The byte-list for a U8 chunk (used in `inner_step`). -/
 def chunk_nat (c : Slice Std.U8) : List Nat := c.val.map (·.val)
 
@@ -1741,7 +1767,34 @@ theorem compute_loop1_correct (iter : core.slice.iter.ChunksExact Std.U8)
     have hconst : 255 * 5551 * (5551 + 1) / 2 = 3929441880 := by decide
     omega
 
-/-! ### Theorem 1 — main statement (assembly TODO) -/
+/-! ### compute_loop0 — outer loop value tracking
+
+Each outer iteration processes one CHUNK_SIZE-byte chunk via the inner loop,
+adds `CHUNK_SIZE * a` to `b`, then mods all three (a_vec, b_vec, b) by MOD.
+This matches `outer_step` from compute_pure.
+
+**Status**: Statement is correct; full proof in progress (the `_aux` below
+has sorries for the trickiest bridge — Aeneas's chunks_exact's `attach`
+plumbing connecting `iter2.chunks.map (·.val)` to `(toChunksExact ...).1`. -/
+
+private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
+    (iter : core.slice.iter.ChunksExact Std.U8) (a b : Std.U32)
+    (a_vec b_vec : algo.U32X4)
+    (hrem : iter.chunks.length ≤ n)
+    (hcl_outer : ∀ c ∈ iter.chunks, c.val.length = CHUNK_SIZE)
+    (hi : i.val = CHUNK_SIZE)
+    (ha : a.val ≤ 65535)
+    (hb : b.val ≤ 65535)
+    (havec : U32X4.allLt a_vec MOD)
+    (hbvec : U32X4.allLt b_vec MOD) :
+    compute_loop0 i iter a b a_vec b_vec ⦃ p =>
+      p.1.val ≤ 65535 ∧ U32X4.allLt p.2.1 MOD ∧ U32X4.allLt p.2.2 MOD ∧
+      let result := (iter.chunks.map chunk_nat).foldl (outer_step a.val)
+                      (b.val, U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)
+      p.1.val = result.1 ∧ U32X4.toFin4 p.2.1 = result.2.1 ∧
+      U32X4.toFin4 p.2.2 = result.2.2 ⦄ := by
+  sorry
+
 
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
