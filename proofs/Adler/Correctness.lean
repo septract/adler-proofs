@@ -2341,6 +2341,10 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
     algo.Adler32.compute self bytes ⦃ r =>
       r.a.val = (compute_pure self bytes.val).1 ∧
       r.b.val = (compute_pure self bytes.val).2 ⦄ := by
+  unfold algo.Adler32.compute
+  simp [lift, algo.Adler32.compute.MOD, algo.Adler32.compute.CHUNK_SIZE]
+  -- Phase 1: prep arithmetic (i2, i3, splits, i6, i7, chunk_end)
+  repeat (first | step | simp_all | scalar_tac +nonLin)
   sorry
 
 set_option maxHeartbeats 4000000 in
