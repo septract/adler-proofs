@@ -72,6 +72,43 @@ def adler32_spec (s : Adler32) (bytes : List Std.U8) : Nat × Nat :=
 State is `(a, b, a_vec, b_vec) : Nat × Nat × (Fin 4 → Nat) × (Fin 4 → Nat)`.
 We keep `a_vec`, `b_vec` as functions `Fin 4 → Nat` for ease of indexing. -/
 
+/-- Split a list into 4-byte chunks (dropping any tail of length < 4).
+    Easier to reason about than `List.toChunks 4` (which uses an accumulator-
+    based `go` function that doesn't unfold cleanly). -/
+def chunks4 : List Nat → List (List Nat)
+  | a :: b :: c :: d :: rest => [a, b, c, d] :: chunks4 rest
+  | _ => []
+
+@[simp] theorem chunks4_nil : chunks4 [] = [] := rfl
+@[simp] theorem chunks4_cons4 (a b c d : Nat) (rest : List Nat) :
+    chunks4 (a :: b :: c :: d :: rest) = [a, b, c, d] :: chunks4 rest := rfl
+
+/-- Each chunk produced by `chunks4` has length exactly 4. -/
+theorem chunks4_len4 : ∀ (xs : List Nat) (c : List Nat),
+    c ∈ chunks4 xs → c.length = 4
+  | a :: b :: c' :: d :: rest, c, hc => by
+    simp [chunks4] at hc
+    rcases hc with rfl | h_in
+    · rfl
+    · exact chunks4_len4 rest c h_in
+  | [], _, hc => by simp [chunks4] at hc
+  | [_], _, hc => by simp [chunks4] at hc
+  | [_, _], _, hc => by simp [chunks4] at hc
+  | [_, _, _], _, hc => by simp [chunks4] at hc
+
+/-- Flattening `chunks4` recovers the original list (when length is a multiple of 4). -/
+theorem chunks4_flatten : ∀ (xs : List Nat), xs.length % 4 = 0 →
+    (chunks4 xs).flatten = xs
+  | a :: b :: c :: d :: rest, h => by
+    simp [chunks4]
+    apply chunks4_flatten rest
+    simp at h
+    omega
+  | [], _ => rfl
+  | [_], h => by simp at h
+  | [_, _], h => by simp at h
+  | [_, _, _], h => by simp at h
+
 /-- The 4-byte vectorized step: `a_vec += val; b_vec += a_vec`. Takes a list
     of byte-values (Nat); the caller is responsible for converting from U8. -/
 def inner_step (acc : (Fin 4 → Nat) × (Fin 4 → Nat)) (sub : List Nat) :
@@ -88,7 +125,7 @@ def vec_mod (v : Fin 4 → Nat) : Fin 4 → Nat := fun i => v i % MOD
 def outer_step (a : Nat) (state : Nat × (Fin 4 → Nat) × (Fin 4 → Nat))
     (chunk : List Nat) : Nat × (Fin 4 → Nat) × (Fin 4 → Nat) :=
   let (b, av, bv) := state
-  let sub_chunks := chunk.toChunks 4
+  let sub_chunks := chunks4 chunk
   let (av', bv') := sub_chunks.foldl inner_step (av, bv)
   let b' := (b + CHUNK_SIZE * a) % MOD
   (b', vec_mod av', vec_mod bv')
@@ -113,12 +150,13 @@ def compute_pure (self : Adler32) (bytes : List Std.U8) : Nat × Nat :=
   let chunked_len := main_len - chunk_rem
   let chunked := main_bytes.take chunked_len
   let rem_chunk := main_bytes.drop chunked_len
-  -- Outer loop
+  -- Outer loop (over CHUNK_SIZE-sized chunks; can keep using toChunks since we
+  -- only need a generic chunking spec here, not theorems about each piece)
   let outer_chunks := chunked.toChunks CHUNK_SIZE
   let (b, av, bv) :=
     outer_chunks.foldl (outer_step a) (b, (fun _ => 0), (fun _ => 0))
-  -- compute_loop1 (rem_chunk's 4-byte sub-chunks)
-  let sub_chunks := rem_chunk.toChunks 4
+  -- compute_loop1 (rem_chunk's 4-byte sub-chunks) — chunks4 for clean reasoning
+  let sub_chunks := chunks4 rem_chunk
   let (av, bv) := sub_chunks.foldl inner_step (av, bv)
   let b := (b + rem_chunk.length * a) % MOD
   let av := vec_mod av
@@ -666,18 +704,6 @@ theorem inner_combine_from_zero (a b : Nat) (chunks : List (List Nat))
     rw [flatten_length_of_all_len4 chunks h_size]
     rw [Nat.add_mod _ (weighted_sum chunks.flatten), Nat.mod_mod, ← Nat.add_mod]
     ring_nf
-
-/-- `toChunks 4` produces lists each of exactly length 4, provided the input
-    length is divisible by 4. (Helper for the assembly; proof omitted —
-    standard `List.toChunks` case analysis.) -/
-theorem toChunks_four_len_of_div (xs : List Nat) (h : xs.length % 4 = 0)
-    (c : List Nat) (hc : c ∈ xs.toChunks 4) : c.length = 4 := by
-  sorry
-
-/-- Flattening `toChunks 4` recovers the original list (when length divides 4). -/
-theorem toChunks_four_flatten (xs : List Nat) (h : xs.length % 4 = 0) :
-    (xs.toChunks 4).flatten = xs := by
-  sorry
 
 /-- **Inner-loop + combine + trailing, all from zero state.** The full pipeline
     for inputs that fit in a single rem_chunk pass (no outer-loop iteration).
