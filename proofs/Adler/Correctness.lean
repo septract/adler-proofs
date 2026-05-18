@@ -1129,6 +1129,164 @@ theorem compute_loop4_correct (iter : core.slice.iter.Iter Std.U8) (a b : Std.U3
   · scalar_tac
   · scalar_tac
 
+/-! ### compute_loop2 / compute_loop3 — sum a U32 list
+
+`compute_loop2` folds `+` over `a_vec` elements into `a`. `compute_loop3` is
+the same shape over `b_vec` elements into `b`. Both are at most 4 iterations
+(over a `U32X4`). -/
+
+private theorem compute_loop2_correct_aux (n : Nat)
+    (iter : core.slice.iter.Iter Std.U32) (a vmax : Std.U32)
+    (hlen : iter.slice.val.length - iter.i ≤ n)
+    (hv : ∀ i, iter.i ≤ i → i < iter.slice.val.length → (iter.slice.val[i]!).val ≤ vmax.val)
+    (ha : a.val + n * vmax.val ≤ Std.U32.max) :
+    compute_loop2 iter a ⦃ a' => a'.val =
+      a.val + ((iter.slice.val.map (·.val)).drop iter.i).sum ⦄ := by
+  induction n generalizing iter a with
+  | zero =>
+    have h : iter.i ≥ iter.slice.val.length := by omega
+    unfold algo.Adler32.compute_loop2
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len,
+          show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h, WP.spec_ok]
+    have hdrop : List.drop iter.i (iter.slice.val.map (·.val)) = [] := by
+      apply List.drop_eq_nil_of_le; simp; omega
+    rw [hdrop]; simp
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop2
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len]
+    by_cases hlt : iter.i < iter.slice.val.length
+    · simp [hlt]
+      have h_elem_bang : (iter.slice.val[iter.i]!).val ≤ vmax.val :=
+        hv iter.i (le_refl _) hlt
+      have h_elem : (iter.slice.val[iter.i]'hlt).val ≤ vmax.val := by
+        have heq : iter.slice.val[iter.i]'hlt = iter.slice.val[iter.i]! :=
+          (getElem!_pos iter.slice.val iter.i hlt).symm
+        rw [heq]; exact h_elem_bang
+      step
+      have h_a1_bnd : a1.val + k * vmax.val ≤ Std.U32.max := by
+        have ha1 := a1_post; have he := h_elem
+        calc a1.val + k * vmax.val
+            ≤ (a.val + vmax.val) + k * vmax.val := by omega
+          _ = a.val + (k + 1) * vmax.val := by ring
+          _ ≤ Std.U32.max := ha
+      have ih_app : compute_loop2 { slice := iter.slice, i := iter.i + 1 } a1
+                    ⦃ a' => a'.val = a1.val +
+                      ((iter.slice.val.map (·.val)).drop (iter.i + 1)).sum ⦄ := by
+        apply ih
+        · simp; omega
+        · intro j hj hlt'; simp at hj hlt'; exact hv j (by omega) hlt'
+        · exact h_a1_bnd
+      have ⟨a', ha', hpa'⟩ := Aeneas.Std.WP.spec_imp_exists ih_app
+      apply Aeneas.Std.WP.exists_imp_spec
+      refine ⟨a', ha', ?_⟩
+      -- Goal: a'.val = a.val + drop iter.i (slice.map .val) |>.sum
+      have hlt_map : iter.i < (iter.slice.val.map (·.val)).length := by simp; exact hlt
+      have h_drop : (iter.slice.val.map (·.val)).drop iter.i =
+                    (iter.slice.val.map (·.val))[iter.i] ::
+                    (iter.slice.val.map (·.val)).drop (iter.i + 1) :=
+        List.drop_eq_getElem_cons hlt_map
+      rw [h_drop, List.sum_cons]
+      simp only [List.getElem_map]
+      rw [hpa']; rw [a1_post]; omega
+    · simp [hlt, WP.spec_ok]
+      have hdrop : List.drop iter.i (iter.slice.val.map (·.val)) = [] := by
+        apply List.drop_eq_nil_of_le; simp; omega
+      rw [hdrop]; simp
+
+theorem compute_loop2_correct (iter : core.slice.iter.Iter Std.U32) (a : Std.U32)
+    (h_i0 : iter.i = 0)
+    (hlen : iter.slice.val.length - iter.i ≤ 4)
+    (hv0 : (iter.slice.val[0]!).val ≤ MOD ∧ (iter.slice.val[1]!).val ≤ MOD ∧
+           (iter.slice.val[2]!).val ≤ MOD ∧ (iter.slice.val[3]!).val ≤ MOD)
+    (ha : a.val + 4 * MOD ≤ Std.U32.max) :
+    compute_loop2 iter a ⦃ a' => a'.val =
+      a.val + ((iter.slice.val.map (·.val)).drop iter.i).sum ⦄ := by
+  have h_vmax : (65521#u32).val = MOD := by rfl
+  have h_bnd : a.val + 4 * (65521#u32).val ≤ Std.U32.max := by rw [h_vmax]; exact ha
+  apply compute_loop2_correct_aux 4 iter a 65521#u32 hlen ?_ h_bnd
+  intro i hi hlt
+  rw [h_vmax]
+  have hi4 : i < 4 := by omega
+  match i, hi4 with
+  | 0, _ => exact hv0.1
+  | 1, _ => exact hv0.2.1
+  | 2, _ => exact hv0.2.2.1
+  | 3, _ => exact hv0.2.2.2
+
+private theorem compute_loop3_correct_aux (n : Nat)
+    (iter : core.slice.iter.Iter Std.U32) (b vmax : Std.U32)
+    (hlen : iter.slice.val.length - iter.i ≤ n)
+    (hv : ∀ i, iter.i ≤ i → i < iter.slice.val.length → (iter.slice.val[i]!).val ≤ vmax.val)
+    (hb : b.val + n * vmax.val ≤ Std.U32.max) :
+    compute_loop3 iter b ⦃ b' => b'.val =
+      b.val + ((iter.slice.val.map (·.val)).drop iter.i).sum ⦄ := by
+  induction n generalizing iter b with
+  | zero =>
+    have h : iter.i ≥ iter.slice.val.length := by omega
+    unfold algo.Adler32.compute_loop3
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len,
+          show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h, WP.spec_ok]
+    have hdrop : List.drop iter.i (iter.slice.val.map (·.val)) = [] := by
+      apply List.drop_eq_nil_of_le; simp; omega
+    rw [hdrop]; simp
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop3
+    simp [core.slice.iter.IteratorSliceIter.next, Slice.len]
+    by_cases hlt : iter.i < iter.slice.val.length
+    · simp [hlt]
+      have h_elem_bang : (iter.slice.val[iter.i]!).val ≤ vmax.val :=
+        hv iter.i (le_refl _) hlt
+      have h_elem : (iter.slice.val[iter.i]'hlt).val ≤ vmax.val := by
+        have heq : iter.slice.val[iter.i]'hlt = iter.slice.val[iter.i]! :=
+          (getElem!_pos iter.slice.val iter.i hlt).symm
+        rw [heq]; exact h_elem_bang
+      step
+      have h_b1_bnd : b1.val + k * vmax.val ≤ Std.U32.max := by
+        have hb1 := b1_post; have he := h_elem
+        calc b1.val + k * vmax.val
+            ≤ (b.val + vmax.val) + k * vmax.val := by omega
+          _ = b.val + (k + 1) * vmax.val := by ring
+          _ ≤ Std.U32.max := hb
+      have ih_app : compute_loop3 { slice := iter.slice, i := iter.i + 1 } b1
+                    ⦃ b' => b'.val = b1.val +
+                      ((iter.slice.val.map (·.val)).drop (iter.i + 1)).sum ⦄ := by
+        apply ih
+        · simp; omega
+        · intro j hj hlt'; simp at hj hlt'; exact hv j (by omega) hlt'
+        · exact h_b1_bnd
+      have ⟨b', hb', hpb'⟩ := Aeneas.Std.WP.spec_imp_exists ih_app
+      apply Aeneas.Std.WP.exists_imp_spec
+      refine ⟨b', hb', ?_⟩
+      have hlt_map : iter.i < (iter.slice.val.map (·.val)).length := by simp; exact hlt
+      have h_drop : (iter.slice.val.map (·.val)).drop iter.i =
+                    (iter.slice.val.map (·.val))[iter.i] ::
+                    (iter.slice.val.map (·.val)).drop (iter.i + 1) :=
+        List.drop_eq_getElem_cons hlt_map
+      rw [h_drop, List.sum_cons]
+      simp only [List.getElem_map]
+      rw [hpb']; rw [b1_post]; omega
+    · simp [hlt, WP.spec_ok]
+      have hdrop : List.drop iter.i (iter.slice.val.map (·.val)) = [] := by
+        apply List.drop_eq_nil_of_le; simp; omega
+      rw [hdrop]; simp
+
+theorem compute_loop3_correct (iter : core.slice.iter.Iter Std.U32) (b vmax : Std.U32)
+    (h_i0 : iter.i = 0)
+    (hlen : iter.slice.val.length - iter.i ≤ 4)
+    (hv0 : (iter.slice.val[0]!).val ≤ vmax.val ∧ (iter.slice.val[1]!).val ≤ vmax.val ∧
+           (iter.slice.val[2]!).val ≤ vmax.val ∧ (iter.slice.val[3]!).val ≤ vmax.val)
+    (hb : b.val + 4 * vmax.val ≤ Std.U32.max) :
+    compute_loop3 iter b ⦃ b' => b'.val =
+      b.val + ((iter.slice.val.map (·.val)).drop iter.i).sum ⦄ := by
+  apply compute_loop3_correct_aux 4 iter b vmax hlen ?_ hb
+  intro i hi hlt
+  have hi4 : i < 4 := by omega
+  match i, hi4 with
+  | 0, _ => exact hv0.1
+  | 1, _ => exact hv0.2.1
+  | 2, _ => exact hv0.2.2.1
+  | 3, _ => exact hv0.2.2.2
+
 /-! ### Theorem 1 — main statement (assembly TODO) -/
 
 set_option maxHeartbeats 4000000 in
