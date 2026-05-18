@@ -2471,7 +2471,46 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
       · rw [e3, a_vec2_post4]; exact Nat.mod_lt _ (by decide)
     have hmax := Std.U32.max_eq
     omega
-  case hb => sorry -- b4 + 3*a5 + 1530 ≤ U32.max — needs set-list decomposition
+  case hb =>
+    rw [a5_post, b4_post]
+    have hself_a : self.a.val < 65536 := by
+      have := self.a.hBounds; simp [UScalarTy.numBits] at this; omega
+    have h_av2_len : a_vec2.val.length = 4 := a_vec2.property
+    have h_bv3_len : b_vec3.val.length = 4 := b_vec3.property
+    have e0 : a_vec2.val[0]! = a_vec2.val[0] := getElem!_pos _ _ (by omega)
+    have e1 : a_vec2.val[1]! = a_vec2.val[1] := getElem!_pos _ _ (by omega)
+    have e2 : a_vec2.val[2]! = a_vec2.val[2] := getElem!_pos _ _ (by omega)
+    have e3 : a_vec2.val[3]! = a_vec2.val[3] := getElem!_pos _ _ (by omega)
+    have h_a5_sum_lt : (a_vec2.val.map (·.val)).sum < 4 * 65521 := by
+      apply U32X4_sum_lt
+      · rw [e0, a_vec2_post1]; exact Nat.mod_lt _ (by decide)
+      · rw [e1, a_vec2_post2]; exact Nat.mod_lt _ (by decide)
+      · rw [e2, a_vec2_post3]; exact Nat.mod_lt _ (by decide)
+      · rw [e3, a_vec2_post4]; exact Nat.mod_lt _ (by decide)
+    -- Extract b_vec3.val = [v0, v1, v2, v3]
+    obtain ⟨v0, v1, v2, v3, h_bv3⟩ : ∃ v0 v1 v2 v3, b_vec3.val = [v0, v1, v2, v3] := by
+      match b_vec3.val, h_bv3_len with
+      | [a, b, c, d], _ => exact ⟨a, b, c, d, rfl⟩
+    rw [h_bv3]
+    -- Now the set list is [v0.val, i14_val, i19_val, i24_val]
+    simp only [List.map_cons, List.map_nil, List.set, List.sum_cons, List.sum_nil]
+    -- v0.val = b_vec3[0].val = b_vec1[0] % 65521 * 4 (via b_vec3_post1 + h_bv3)
+    have h_v0_val : v0.val = (b_vec1.val[0]).val % 65521 * 4 := by
+      have := b_vec3_post1
+      simp [h_bv3] at this
+      exact this
+    have hmax := Std.U32.max_eq
+    have h0 : (b_vec1.val[0]).val % 65521 < 65521 := Nat.mod_lt _ (by decide)
+    have h1 : (b_vec1.val[1]).val % 65521 < 65521 := Nat.mod_lt _ (by decide)
+    have h2 : (b_vec1.val[2]).val % 65521 < 65521 := Nat.mod_lt _ (by decide)
+    have h3 : (b_vec1.val[3]).val % 65521 < 65521 := Nat.mod_lt _ (by decide)
+    have ha1 : (a_vec1.val[1]).val % 65521 ≤ 65521 :=
+      Nat.le_of_lt (Nat.mod_lt _ (by decide))
+    have ha2 : (a_vec1.val[2]).val % 65521 ≤ 65521 :=
+      Nat.le_of_lt (Nat.mod_lt _ (by decide))
+    have ha3 : (a_vec1.val[3]).val % 65521 ≤ 65521 :=
+      Nat.le_of_lt (Nat.mod_lt _ (by decide))
+    omega
   -- Phase 9: final mods + casts.
   step  -- i25 ← a6 % MOD
   step  -- i27 ← b5 % MOD
