@@ -227,6 +227,46 @@ theorem adler32_run_eq_imp_loop_mod_of_lt (init : Nat × Nat) (bytes : List Nat)
   have ⟨h1, h2⟩ := adler32_run_eq_imp_loop_mod init bytes
   exact ⟨(Nat.mod_eq_of_lt hra).symm.trans h1, (Nat.mod_eq_of_lt hrb).symm.trans h2⟩
 
+/-! ### `imp_loop` structural lemmas — used to decompose `compute_pure`'s flow. -/
+
+/-- The imperative loop is a fold, so it distributes over concatenation. -/
+theorem imp_loop_append (init : Nat × Nat) (xs ys : List Nat) :
+    imp_loop init (xs ++ ys) = imp_loop (imp_loop init xs) ys := by
+  simp [imp_loop, List.foldl_append]
+
+/-- Closed form for `imp_loop`: `a` becomes `init_a + ∑xs`. -/
+theorem imp_loop_fst (init : Nat × Nat) (xs : List Nat) :
+    (imp_loop init xs).1 = init.1 + xs.sum := by
+  induction xs generalizing init with
+  | nil => simp [imp_loop]
+  | cons x xs ih =>
+    show (imp_loop (trailing_step init x) xs).1 = init.1 + (x :: xs).sum
+    rw [ih]
+    simp [trailing_step, List.sum_cons]; ring
+
+/-! ### Vector loop = 4 parallel scalar loops
+
+This is the **structural** observation that lets us bridge between
+`compute_pure`'s inner-loop accumulators and the scalar imperative loop on
+flattened bytes. -/
+
+/-- Helper: extract lane `i` from a list of 4-byte chunks. -/
+def lane (chunks : List (List Nat)) (i : Fin 4) : List Nat :=
+  chunks.map (fun c => (c[i.val]?).getD 0)
+
+/-- The inner loop, viewed lane-by-lane, is `imp_loop` on that lane's bytes.
+    This is the "vector = 4 parallel scalars" decomposition. -/
+theorem inner_loop_lane_eq (av₀ bv₀ : Fin 4 → Nat) (chunks : List (List Nat)) (i : Fin 4) :
+    let (av, bv) := chunks.foldl inner_step (av₀, bv₀)
+    (av i, bv i) = imp_loop (av₀ i, bv₀ i) (lane chunks i) := by
+  induction chunks generalizing av₀ bv₀ with
+  | nil => simp [imp_loop, lane]
+  | cons c rest ih =>
+    simp only [List.foldl, lane, List.map]
+    have := ih (inner_step (av₀, bv₀) c).1 (inner_step (av₀, bv₀) c).2
+    simp [inner_step, trailing_step, imp_loop, List.foldl] at this ⊢
+    convert this using 2
+
 /-! ## Theorem 1 — extraction faithfully tracks the pure model
 
 The Aeneas-extracted `compute` returns `ok (a_final, b_final)` where the
