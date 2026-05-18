@@ -2326,6 +2326,15 @@ and similarly for b.
 All `compute_loopN_correct` theorems are now fully proved sorry-free.
 The remaining work is purely the assembly. -/
 
+/-- `compute_pure` always returns values `< MOD < 2^16`. -/
+theorem compute_pure_lt_mod (self : Adler32) (bytes : List Std.U8) :
+    (compute_pure self bytes).1 < MOD ∧ (compute_pure self bytes).2 < MOD := by
+  unfold compute_pure compute_pure_tail
+  simp only
+  refine ⟨?_, ?_⟩
+  · exact Nat.mod_lt _ (by decide : 0 < MOD)
+  · exact Nat.mod_lt _ (by decide : 0 < MOD)
+
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
     let (a, b) := compute_pure self bytes.val
