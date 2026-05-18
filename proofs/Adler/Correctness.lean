@@ -2639,29 +2639,27 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
       rw [← this]; exact h_b1_mod
     omega
   -- The big remaining work: align Aeneas state vars with compute_pure_tail.
+  -- With the new value-tracking @[step] specs, we have iter_post1 and iter1_post1
+  -- giving us iter.chunks.map (·.val) = toChunksExact result. Use these to derive
+  -- the chunk_nat / chunks4 alignments.
   --
-  -- 1. iter.chunks.map chunk_nat = chunked.toChunks CHUNK_SIZE (chunks_exact_chunks_toChunks)
-  -- 2. iter1.chunks.map chunk_nat = chunks4 rem_chunk (chunks_exact_chunks_nat)
-  -- 3. toFin4 a_vec, toFin4 b_vec = outer-foldl-result.2.1, .2.2 (b1_post11, b1_post12)
-  -- 4. toFin4 a_vec1, toFin4 b_vec1 = inner_step foldl over chunks4 rem_chunk (a_vec1_post1/2)
-  -- 5. a_vec2 = vec_mod a_vec1, b_vec2 = vec_mod b_vec1 (a_vec2_postN, b_vec2_postN)
-  -- 6. b_vec3 = b_vec2 * 4 elementwise (b_vec3_postN)
-  -- 7. a5 = self.a + Σ av_m_i; b4 = (b1 + rem_chunk.length * self.a) % MOD + Σ bv_components
-  -- 8. a6, b5 = (a5, b4).foldl trailing_step remainder_bytes
-  -- 9. Therefore (a6 % MOD, b5 % MOD) = compute_pure_tail's output.
-  --
-  -- This requires obtaining the explicit equations `chunks_exact ... = ok iter` and
-  -- `chunks_exact ... = ok iter1` to invoke chunks_exact_chunks_{toChunks,nat}.
-  -- These equations are implicit in the @[step]-tagged spec used during the
-  -- prep arithmetic; recovering them requires restructuring Phase 1 to use
-  -- `step with chunks_exact_chunks_*_spec` instead of the auto-step (after
-  -- establishing the divisibility, which we now have).
-  --
-  -- Attempt: try various closers to see if any close the goal automatically.
-  first
-    | (refine ⟨?_, ?_⟩ <;> · rw [h_a6_b5_eq]; rfl)
-    | (refine ⟨?_, ?_⟩ <;> · rw [h_a6_b5_eq]; congr 1)
-    | sorry
+  -- Bridge 1: iter.chunks.map chunk_nat = chunked_bytes.val.toChunks CHUNK_SIZE (mapped)
+  have h_iter_align : iter.chunks.map chunk_nat =
+      (chunked_bytes.val.map (fun (b : Std.U8) => b.val)).toChunks CHUNK_SIZE := by
+    have h_eq1 : iter.chunks.map chunk_nat =
+                 (iter.chunks.map (·.val)).map (List.map (fun (b : Std.U8) => b.val)) := by
+      rw [List.map_map]; rfl
+    rw [h_eq1, iter_post1, ← chunked_bytes_post3]
+    exact toChunksExact_eq_toChunks CHUNK_SIZE (by decide) chunked_bytes.val h_chunked_bytes_div_cs
+  -- Bridge 2: iter1.chunks.map chunk_nat = chunks4 (remainder_chunk.val.map ·.val)
+  have h_iter1_align : iter1.chunks.map chunk_nat =
+      chunks4 (remainder_chunk.val.map (fun (b : Std.U8) => b.val)) := by
+    have h_eq1 : iter1.chunks.map chunk_nat =
+                 (iter1.chunks.map (·.val)).map (List.map (fun (b : Std.U8) => b.val)) := by
+      rw [List.map_map]; rfl
+    rw [h_eq1, iter1_post1, ← chunked_bytes_post4]
+    exact toChunksExact_4_eq_chunks4 remainder_chunk.val h_remainder_chunk_div_4
+  sorry
 
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
