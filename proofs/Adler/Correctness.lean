@@ -1847,7 +1847,14 @@ private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
     unfold algo.Adler32.compute_loop0
     simp only [core.slice.iter.IteratorChunksExact.next, hempty]
     refine ⟨hb, havec, hbvec, ?_, ?_, ?_⟩ <;> simp
-  | succ k ih => sorry
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop0
+    simp only [core.slice.iter.IteratorChunksExact.next]
+    by_cases hempty : iter.chunks = []
+    · rw [hempty]
+      simp only [List.map_nil, List.foldl_nil]
+      refine ⟨hb, havec, hbvec, ?_, ?_, ?_⟩ <;> simp
+    · sorry
 
 
 /-! ### Theorem 1 — main assembly
