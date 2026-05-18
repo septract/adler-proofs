@@ -1518,6 +1518,202 @@ theorem compute_loop0_loop0_correct (iter : core.slice.iter.ChunksExact Std.U8)
     have hconst : 255 * 5552 * (5552 + 1) / 2 = 3930857640 := by decide
     omega
 
+/-- compute_loop1: textually identical to compute_loop0_loop0, processed
+    over rem_chunk's 4-byte sub-chunks (≤ 5551 iterations after the outer loop). -/
+private theorem compute_loop1_correct_aux (n : Nat)
+    (iter : core.slice.iter.ChunksExact Std.U8) (a_vec b_vec : algo.U32X4)
+    (hrem : iter.chunks.length ≤ n)
+    (hcl : ∀ c ∈ iter.chunks, c.val.length = 4)
+    (havec : ∀ i, i < 4 → (a_vec.val[i]!).val + n * 255 ≤ Std.U32.max)
+    (hbvec : ∀ i, i < 4 →
+      (b_vec.val[i]!).val + n * (a_vec.val[i]!).val + 255 * n * (n + 1) / 2 ≤ Std.U32.max) :
+    compute_loop1 iter a_vec b_vec ⦃ p =>
+      let av_final := ((iter.chunks.map chunk_nat).foldl inner_step
+                        (U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)).1
+      let bv_final := ((iter.chunks.map chunk_nat).foldl inner_step
+                        (U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)).2
+      U32X4.toFin4 p.1 = av_final ∧ U32X4.toFin4 p.2 = bv_final ⦄ := by
+  induction n generalizing iter a_vec b_vec with
+  | zero =>
+    have hempty : iter.chunks = [] := List.length_eq_zero_iff.mp (by omega)
+    unfold algo.Adler32.compute_loop1
+    simp [core.slice.iter.IteratorChunksExact.next, hempty, WP.spec_ok]
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop1
+    simp [core.slice.iter.IteratorChunksExact.next]
+    by_cases hempty : iter.chunks = []
+    · rw [hempty]; simp [WP.spec_ok]
+    · obtain ⟨chunk, chunks, hchunks⟩ : ∃ chunk chunks, iter.chunks = chunk :: chunks := by
+        cases h_eq : iter.chunks
+        · exact absurd h_eq hempty
+        · exact ⟨_, _, rfl⟩
+      have hchunk_len : chunk.val.length = 4 := hcl chunk (by rw [hchunks]; exact List.mem_cons_self)
+      have hchunks_len : ∀ c ∈ chunks, c.val.length = 4 := by
+        intro c hc; exact hcl c (by rw [hchunks]; exact List.mem_cons_of_mem _ hc)
+      rw [hchunks]; simp
+      have htri : 255 * (k+1) * (k+1+1) / 2 = 255 * k * (k+1) / 2 + 255 * (k+1) := by
+        have h1 : 255 * (k+1) * (k+1+1) = 255 * k * (k+1) + 255 * (k+1) * 2 := by ring
+        rw [h1, Nat.add_mul_div_right _ _ (by omega : 0 < 2)]
+      have h_chunk_bnd : ∀ (j : Nat), (chunk.val[j]!).val < 256 := fun j => by
+        have h := (chunk.val[j]!).hBounds
+        show (chunk.val[j]!).val < 2 ^ UScalarTy.U8.numBits
+        exact h
+      have h255_0 := h_chunk_bnd 0
+      have h255_1 := h_chunk_bnd 1
+      have h255_2 := h_chunk_bnd 2
+      have h255_3 := h_chunk_bnd 3
+      step
+      step
+      step
+      have ih_app : compute_loop1 { chunks := chunks, remainder := iter.remainder }
+                       a_vec1 b_vec1 ⦃ p =>
+          let av_final := ((chunks.map chunk_nat).foldl inner_step
+                            (U32X4.toFin4 a_vec1, U32X4.toFin4 b_vec1)).1
+          let bv_final := ((chunks.map chunk_nat).foldl inner_step
+                            (U32X4.toFin4 a_vec1, U32X4.toFin4 b_vec1)).2
+          U32X4.toFin4 p.1 = av_final ∧ U32X4.toFin4 p.2 = bv_final ⦄ := by
+        apply ih
+        · have : (chunk :: chunks).length ≤ k + 1 := hchunks.symm ▸ hrem
+          simp at this; omega
+        · exact hchunks_len
+        · intro i hi
+          match i, hi with
+          | 0, _ =>
+            have ha := havec 0 (by omega); rw [a_vec1_post1, val_post1]; omega
+          | 1, _ =>
+            have ha := havec 1 (by omega); rw [a_vec1_post2, val_post2]; omega
+          | 2, _ =>
+            have ha := havec 2 (by omega); rw [a_vec1_post3, val_post3]; omega
+          | 3, _ =>
+            have ha := havec 3 (by omega); rw [a_vec1_post4, val_post4]; omega
+        · intro i hi
+          match i, hi with
+          | 0, _ =>
+            have hb := hbvec 0 (by omega); rw [htri] at hb
+            rw [b_vec1_post1, a_vec1_post1, val_post1]
+            have hk : (k + 1) * (chunk.val[0]!).val ≤ (k + 1) * 255 :=
+              Nat.mul_le_mul_left _ (by omega)
+            have hr : (b_vec.val[0]!).val + ((a_vec.val[0]!).val + (chunk.val[0]!).val) +
+                      k * ((a_vec.val[0]!).val + (chunk.val[0]!).val) + 255 * k * (k+1) / 2 =
+                      (b_vec.val[0]!).val + (k+1) * (a_vec.val[0]!).val +
+                      (k+1) * (chunk.val[0]!).val + 255 * k * (k+1) / 2 := by ring
+            rw [hr]; omega
+          | 1, _ =>
+            have hb := hbvec 1 (by omega); rw [htri] at hb
+            rw [b_vec1_post2, a_vec1_post2, val_post2]
+            have hk : (k + 1) * (chunk.val[1]!).val ≤ (k + 1) * 255 :=
+              Nat.mul_le_mul_left _ (by omega)
+            have hr : (b_vec.val[1]!).val + ((a_vec.val[1]!).val + (chunk.val[1]!).val) +
+                      k * ((a_vec.val[1]!).val + (chunk.val[1]!).val) + 255 * k * (k+1) / 2 =
+                      (b_vec.val[1]!).val + (k+1) * (a_vec.val[1]!).val +
+                      (k+1) * (chunk.val[1]!).val + 255 * k * (k+1) / 2 := by ring
+            rw [hr]; omega
+          | 2, _ =>
+            have hb := hbvec 2 (by omega); rw [htri] at hb
+            rw [b_vec1_post3, a_vec1_post3, val_post3]
+            have hk : (k + 1) * (chunk.val[2]!).val ≤ (k + 1) * 255 :=
+              Nat.mul_le_mul_left _ (by omega)
+            have hr : (b_vec.val[2]!).val + ((a_vec.val[2]!).val + (chunk.val[2]!).val) +
+                      k * ((a_vec.val[2]!).val + (chunk.val[2]!).val) + 255 * k * (k+1) / 2 =
+                      (b_vec.val[2]!).val + (k+1) * (a_vec.val[2]!).val +
+                      (k+1) * (chunk.val[2]!).val + 255 * k * (k+1) / 2 := by ring
+            rw [hr]; omega
+          | 3, _ =>
+            have hb := hbvec 3 (by omega); rw [htri] at hb
+            rw [b_vec1_post4, a_vec1_post4, val_post4]
+            have hk : (k + 1) * (chunk.val[3]!).val ≤ (k + 1) * 255 :=
+              Nat.mul_le_mul_left _ (by omega)
+            have hr : (b_vec.val[3]!).val + ((a_vec.val[3]!).val + (chunk.val[3]!).val) +
+                      k * ((a_vec.val[3]!).val + (chunk.val[3]!).val) + 255 * k * (k+1) / 2 =
+                      (b_vec.val[3]!).val + (k+1) * (a_vec.val[3]!).val +
+                      (k+1) * (chunk.val[3]!).val + 255 * k * (k+1) / 2 := by ring
+            rw [hr]; omega
+      have ⟨p, hp, hpp⟩ := Aeneas.Std.WP.spec_imp_exists ih_app
+      apply Aeneas.Std.WP.exists_imp_spec
+      refine ⟨p, hp, ?_⟩
+      have h_bridge :
+          (U32X4.toFin4 a_vec1, U32X4.toFin4 b_vec1) =
+            inner_step (U32X4.toFin4 a_vec, U32X4.toFin4 b_vec) (chunk_nat chunk) := by
+        have hchunk_map_len : (chunk.val.map (·.val)).length = 4 := by
+          rw [List.length_map]; exact hchunk_len
+        have hget : ∀ (i : Fin 4),
+            (chunk.val.map (·.val))[i.val]? = some (chunk.val[i.val]!).val := by
+          intro i
+          have hi_lt_chunk : i.val < chunk.val.length := by
+            rw [hchunk_len]; exact i.isLt
+          have hi_lt_map : i.val < (chunk.val.map (·.val)).length := by
+            rw [hchunk_map_len]; exact i.isLt
+          rw [List.getElem?_eq_getElem hi_lt_map, List.getElem_map,
+              getElem!_pos chunk.val i.val hi_lt_chunk]
+        have ha_bridge : ∀ (i : Fin 4),
+            (a_vec1.val[i.val]!).val = (a_vec.val[i.val]!).val + (chunk.val[i.val]!).val := by
+          intro i
+          fin_cases i
+          · show (a_vec1.val[0]!).val = _; rw [a_vec1_post1, val_post1]
+          · show (a_vec1.val[1]!).val = _; rw [a_vec1_post2, val_post2]
+          · show (a_vec1.val[2]!).val = _; rw [a_vec1_post3, val_post3]
+          · show (a_vec1.val[3]!).val = _; rw [a_vec1_post4, val_post4]
+        have hb_bridge : ∀ (i : Fin 4),
+            (b_vec1.val[i.val]!).val =
+              (b_vec.val[i.val]!).val + ((a_vec.val[i.val]!).val + (chunk.val[i.val]!).val) := by
+          intro i
+          fin_cases i
+          · show (b_vec1.val[0]!).val = _
+            rw [b_vec1_post1, a_vec1_post1, val_post1]
+          · show (b_vec1.val[1]!).val = _
+            rw [b_vec1_post2, a_vec1_post2, val_post2]
+          · show (b_vec1.val[2]!).val = _
+            rw [b_vec1_post3, a_vec1_post3, val_post3]
+          · show (b_vec1.val[3]!).val = _
+            rw [b_vec1_post4, a_vec1_post4, val_post4]
+        simp only [inner_step, chunk_nat, U32X4.toFin4]
+        ext i
+        · simp only [hget i, Option.getD_some]; exact ha_bridge i
+        · simp only [hget i, Option.getD_some]; exact hb_bridge i
+      rw [← h_bridge]
+      exact hpp
+
+theorem compute_loop1_correct (iter : core.slice.iter.ChunksExact Std.U8)
+    (a_vec b_vec : algo.U32X4)
+    (hlen : iter.chunks.length ≤ 5551)
+    (hcl : ∀ c ∈ iter.chunks, c.val.length = 4)
+    (havec : U32X4.allLt a_vec MOD)
+    (hbvec : U32X4.allLt b_vec MOD) :
+    compute_loop1 iter a_vec b_vec ⦃ p =>
+      let av_final := ((iter.chunks.map chunk_nat).foldl inner_step
+                        (U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)).1
+      let bv_final := ((iter.chunks.map chunk_nat).foldl inner_step
+                        (U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)).2
+      U32X4.toFin4 p.1 = av_final ∧ U32X4.toFin4 p.2 = bv_final ⦄ := by
+  apply compute_loop1_correct_aux 5551 iter a_vec b_vec hlen hcl
+  · intro i hi
+    have ha : (a_vec.val[i]!).val < MOD := by
+      match i, hi with
+      | 0, _ => exact havec.1
+      | 1, _ => exact havec.2.1
+      | 2, _ => exact havec.2.2.1
+      | 3, _ => exact havec.2.2.2
+    have hmod : MOD = 65521 := rfl
+    have hmax : Std.U32.max = 4294967295 := Std.U32.max_eq
+    omega
+  · intro i hi
+    have ha : (a_vec.val[i]!).val < MOD := by
+      match i, hi with
+      | 0, _ => exact havec.1
+      | 1, _ => exact havec.2.1
+      | 2, _ => exact havec.2.2.1
+      | 3, _ => exact havec.2.2.2
+    have hb : (b_vec.val[i]!).val < MOD := by
+      match i, hi with
+      | 0, _ => exact hbvec.1
+      | 1, _ => exact hbvec.2.1
+      | 2, _ => exact hbvec.2.2.1
+      | 3, _ => exact hbvec.2.2.2
+    have hmod : MOD = 65521 := rfl
+    have hmax : Std.U32.max = 4294967295 := Std.U32.max_eq
+    have hconst : 255 * 5551 * (5551 + 1) / 2 = 3929441880 := by decide
+    omega
+
 /-! ### Theorem 1 — main statement (assembly TODO) -/
 
 set_option maxHeartbeats 4000000 in
