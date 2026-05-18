@@ -2471,7 +2471,7 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
       · rw [e3, a_vec2_post4]; exact Nat.mod_lt _ (by decide)
     have hmax := Std.U32.max_eq
     omega
-  case hb => sorry -- b4 + 3*a5 + 1530 ≤ U32.max (analogous to ha but with set list bounds)
+  case hb => sorry -- b4 + 3*a5 + 1530 ≤ U32.max — needs set-list decomposition
   -- Phase 9: final mods + casts.
   step  -- i25 ← a6 % MOD
   step  -- i27 ← b5 % MOD
