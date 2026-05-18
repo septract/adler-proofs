@@ -267,6 +267,33 @@ theorem inner_loop_lane_eq (av₀ bv₀ : Fin 4 → Nat) (chunks : List (List Na
     simp [inner_step, trailing_step, imp_loop, List.foldl] at this ⊢
     convert this using 2
 
+/-- "Weighted sum": each byte at position k contributes `(|xs| - k) * xs[k]`.
+    This is the closed-form expression for what `b` accumulates in `imp_loop`
+    relative to the initial `a`. Concretely:
+      `weighted_sum [x0, x1, x2] = 3·x0 + 2·x1 + 1·x2`.
+    The recursive structure `(x :: xs)` gives `|x::xs|·x` for the head plus
+    the weighted_sum of the tail — note the *head* gets the highest weight. -/
+def weighted_sum : List Nat → Nat
+  | [] => 0
+  | x :: xs => (x :: xs).length * x + weighted_sum xs
+
+@[simp] theorem weighted_sum_nil : weighted_sum [] = 0 := rfl
+@[simp] theorem weighted_sum_cons (x : Nat) (xs : List Nat) :
+    weighted_sum (x :: xs) = (xs.length + 1) * x + weighted_sum xs := by
+  simp [weighted_sum]
+
+/-- Closed form for the second component:
+      `b' = b + |xs|·a + weighted_sum xs`. -/
+theorem imp_loop_snd (init : Nat × Nat) (xs : List Nat) :
+    (imp_loop init xs).2 = init.2 + xs.length * init.1 + weighted_sum xs := by
+  induction xs generalizing init with
+  | nil => simp [imp_loop]
+  | cons x xs ih =>
+    show (imp_loop (trailing_step init x) xs).2 = _
+    rw [ih]
+    simp [trailing_step, List.length_cons]
+    ring
+
 /-- Single-chunk closed form: imperative loop on `[c0, c1, c2, c3]`. Foundation
     for the vector→scalar identity. -/
 theorem imp_loop_four (a b c0 c1 c2 c3 : Nat) :
@@ -274,6 +301,87 @@ theorem imp_loop_four (a b c0 c1 c2 c3 : Nat) :
       (a + c0 + c1 + c2 + c3,
        b + 4 * a + 4 * c0 + 3 * c1 + 2 * c2 + c3) := by
   simp [imp_loop, trailing_step]; ring
+
+/-- `weighted_sum` distributes over concatenation: the tail's contribution
+    gets adjusted by `|ys|·sum(xs)` because every element of `xs` appears `|ys|`
+    positions earlier in `xs ++ ys` than it would in `xs` alone. -/
+theorem weighted_sum_append (xs ys : List Nat) :
+    weighted_sum (xs ++ ys) = weighted_sum xs + ys.length * xs.sum + weighted_sum ys := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    simp only [List.cons_append, weighted_sum_cons, List.length_append,
+               List.sum_cons]
+    rw [ih]
+    ring
+
+/-- Closed form for a 4-element list. -/
+theorem weighted_sum_quad (c0 c1 c2 c3 : Nat) :
+    weighted_sum [c0, c1, c2, c3] = 4 * c0 + 3 * c1 + 2 * c2 + c3 := by
+  simp [weighted_sum_cons]; ring
+
+/-- `lane chunks 0/1/2/3` for chunks = c :: rest when |c| = 4. -/
+theorem lane_cons_of_len4 (c : List Nat) (rest : List (List Nat)) (h : c.length = 4)
+    (i : Fin 4) :
+    lane (c :: rest) i = c[i.val]'(by omega) :: lane rest i := by
+  simp [lane, List.map_cons, List.getElem?_eq_getElem (by omega : i.val < c.length)]
+
+/-- Flatten-length when every chunk has length 4. -/
+theorem flatten_length_of_all_len4 (chunks : List (List Nat))
+    (h : ∀ c ∈ chunks, c.length = 4) :
+    chunks.flatten.length = 4 * chunks.length := by
+  induction chunks with
+  | nil => simp
+  | cons c rest ih =>
+    have hc : c.length = 4 := h c List.mem_cons_self
+    have hrest : ∀ c' ∈ rest, c'.length = 4 := fun c' hc' => h c' (List.mem_cons_of_mem _ hc')
+    simp [List.flatten_cons, hc, ih hrest]; ring
+
+/-- `lane` preserves length. -/
+@[simp] theorem lane_length (chunks : List (List Nat)) (i : Fin 4) :
+    (lane chunks i).length = chunks.length := by
+  simp [lane]
+
+/-! ### The vector→scalar identity (heart of theorem 2)
+
+For a list of 4-byte chunks, the weighted sum of the flattened bytes equals
+`4 * Σ_i weighted_sum(lane i) - Σ_i i * (lane i).sum`. Stated without `Nat`
+subtraction as
+   `weighted_sum(flat) + Σ_i i·(lane i).sum = 4 · Σ_i weighted_sum(lane i)`. -/
+
+theorem flat_weighted_sum_eq_lanes (chunks : List (List Nat))
+    (h : ∀ c ∈ chunks, c.length = 4) :
+    let av i := (lane chunks i).sum
+    let bv i := weighted_sum (lane chunks i)
+    weighted_sum chunks.flatten +
+      1 * av ⟨1, by simp⟩ + 2 * av ⟨2, by simp⟩ + 3 * av ⟨3, by simp⟩
+    = 4 * (bv ⟨0, by simp⟩ + bv ⟨1, by simp⟩ + bv ⟨2, by simp⟩ + bv ⟨3, by simp⟩) := by
+  induction chunks with
+  | nil => simp [lane]
+  | cons c rest ih =>
+    have hc : c.length = 4 := h c List.mem_cons_self
+    have hrest : ∀ c' ∈ rest, c'.length = 4 := fun c' hc' => h c' (List.mem_cons_of_mem _ hc')
+    obtain ⟨c0, c1, c2, c3, rfl⟩ : ∃ c0 c1 c2 c3, c = [c0, c1, c2, c3] := by
+      match c, hc with
+      | [c0, c1, c2, c3], _ => exact ⟨c0, c1, c2, c3, rfl⟩
+    simp only [List.flatten_cons]
+    rw [weighted_sum_append, weighted_sum_quad,
+        flatten_length_of_all_len4 rest hrest]
+    have l0 : lane ([c0, c1, c2, c3] :: rest) ⟨0, by simp⟩ = c0 :: lane rest ⟨0, by simp⟩ := by
+      simp [lane]
+    have l1 : lane ([c0, c1, c2, c3] :: rest) ⟨1, by simp⟩ = c1 :: lane rest ⟨1, by simp⟩ := by
+      simp [lane]
+    have l2 : lane ([c0, c1, c2, c3] :: rest) ⟨2, by simp⟩ = c2 :: lane rest ⟨2, by simp⟩ := by
+      simp [lane]
+    have l3 : lane ([c0, c1, c2, c3] :: rest) ⟨3, by simp⟩ = c3 :: lane rest ⟨3, by simp⟩ := by
+      simp [lane]
+    simp only [l0, l1, l2, l3, weighted_sum_cons, List.sum_cons, lane_length,
+               List.sum_nil]
+    have ih' := ih hrest
+    simp only [] at ih'
+    -- Goal is `n·(c0+c1+c2+c3)` style — nonlinear in n vs ci. nlinarith handles it
+    -- with ih' as the key linear relation tying the lane weighted_sums to the rest.
+    nlinarith [ih', Nat.zero_le c0, Nat.zero_le c1, Nat.zero_le c2, Nat.zero_le c3]
 
 /-! ## Status
 
