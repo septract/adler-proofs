@@ -2335,6 +2335,31 @@ theorem compute_pure_lt_mod (self : Adler32) (bytes : List Std.U8) :
   · exact Nat.mod_lt _ (by decide : 0 < MOD)
   · exact Nat.mod_lt _ (by decide : 0 < MOD)
 
+/-- Sum-of-mapped bound: for a U32X4 with each element < n, the sum of
+    `v.val.map (·.val)` is bounded by `4 * n - 1` (i.e., `< 4 * n` when n > 0).
+    Decomposes the U32X4's length-4 value list. -/
+private theorem U32X4_sum_lt (v : algo.U32X4) (n : Nat)
+    (h0 : (v.val[0]!).val < n) (h1 : (v.val[1]!).val < n)
+    (h2 : (v.val[2]!).val < n) (h3 : (v.val[3]!).val < n) :
+    (v.val.map (·.val)).sum < 4 * n := by
+  have hlen : v.val.length = 4 := v.property
+  match h : v.val, hlen with
+  | [a, b, c, d], _ =>
+    rw [h] at h0 h1 h2 h3
+    simp at h0 h1 h2 h3
+    simp [List.sum]
+    omega
+
+/-- Sum of a length-4 Nat list, all of whose elements are bounded. -/
+private theorem list_sum_lt_of_lt_4 (xs : List Nat) (hlen : xs.length = 4) (n : Nat)
+    (h0 : xs[0]! < n) (h1 : xs[1]! < n) (h2 : xs[2]! < n) (h3 : xs[3]! < n) :
+    xs.sum < 4 * n := by
+  match xs, hlen with
+  | [a, b, c, d], _ =>
+    simp at h0 h1 h2 h3
+    simp [List.sum]
+    omega
+
 set_option maxHeartbeats 4000000 in
 /-- WP-form value-tracking spec for compute. Main work for Theorem 1. -/
 theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
@@ -2429,8 +2454,24 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   -- Phase 8: slice.iter on remainder, compute_loop4
   repeat (first | step | simp_all | scalar_tac +nonLin)
   step with compute_loop4_correct
-  case ha => sorry -- a5 + 765 ≤ U32.max (a5 ≤ self.a + 4*65521 ≈ 327620)
-  case hb => sorry -- b4 + 3*a5 + 1530 ≤ U32.max
+  case ha =>
+    rw [a5_post]
+    have hself_a : self.a.val < 65536 := by
+      have := self.a.hBounds; simp [UScalarTy.numBits] at this; omega
+    have h_av2_len : a_vec2.val.length = 4 := a_vec2.property
+    have e0 : a_vec2.val[0]! = a_vec2.val[0] := getElem!_pos _ _ (by omega)
+    have e1 : a_vec2.val[1]! = a_vec2.val[1] := getElem!_pos _ _ (by omega)
+    have e2 : a_vec2.val[2]! = a_vec2.val[2] := getElem!_pos _ _ (by omega)
+    have e3 : a_vec2.val[3]! = a_vec2.val[3] := getElem!_pos _ _ (by omega)
+    have h_sum_lt : (a_vec2.val.map (·.val)).sum < 4 * 65521 := by
+      apply U32X4_sum_lt
+      · rw [e0, a_vec2_post1]; exact Nat.mod_lt _ (by decide)
+      · rw [e1, a_vec2_post2]; exact Nat.mod_lt _ (by decide)
+      · rw [e2, a_vec2_post3]; exact Nat.mod_lt _ (by decide)
+      · rw [e3, a_vec2_post4]; exact Nat.mod_lt _ (by decide)
+    have hmax := Std.U32.max_eq
+    omega
+  case hb => sorry -- b4 + 3*a5 + 1530 ≤ U32.max (analogous to ha but with set list bounds)
   -- Phase 9: final mods + casts.
   step  -- i25 ← a6 % MOD
   step  -- i27 ← b5 % MOD
