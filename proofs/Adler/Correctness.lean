@@ -740,19 +740,12 @@ theorem inner_combine_trailing_from_zero (a b : Nat) (chunks : List (List Nat))
 /-- `compute_pure_tail` starting from zero accumulators equals `adler32_run`
     on the concatenated bytes, when `rem`'s length divides 4.
 
-    Proof outline: combines `inner_combine_trailing_from_zero` (gives mod-MOD
-    equality with `imp_loop` on `(chunks4 rem).flatten ++ trailing`) with
-    `chunks4_flatten` (which says that equals `rem ++ trailing`) and
+    Combines `inner_combine_trailing_from_zero` (gives mod-MOD equality with
+    `imp_loop` on `(chunks4 rem).flatten ++ trailing`) with `chunks4_flatten`
+    (which says that equals `rem ++ trailing`) and
     `adler32_run_eq_imp_loop_mod_of_lt` (which says `adler32_run` = `imp_loop`
-    mod MOD).
-
-    The composition above is conceptually clean. In practice the let-binding
-    shapes between `compute_pure_tail` (which uses `rem.length`) and
-    `inner_combine_trailing_from_zero` (which uses `(chunks4 rem).length * 4`)
-    require additional rewriting to align — this is sorry'd here. Both forms
-    are equal when `rem.length % 4 = 0` via `flatten_length_of_all_len4 +
-    chunks4_flatten`, but the let-binding bracketing through the foldl chain
-    needs careful surgery. -/
+    mod MOD). The let-binding bracketing through the foldl chain is aligned
+    via `dsimp only` reducing the match to projections. -/
 theorem compute_pure_tail_correct (a b : Nat) (rem trailing : List Nat)
     (h_div : rem.length % 4 = 0)
     (ha : a < MOD) (hb : b < MOD) :
@@ -779,20 +772,9 @@ theorem compute_pure_tail_correct (a b : Nat) (rem trailing : List Nat)
 
 /-- **Theorem 2 for short inputs** (no outer-loop iteration). When the byte
     list fits entirely in the rem_chunk pass, compute_pure agrees with
-    adler32_spec componentwise.
-
-    Proof outline (sorry'd — the algebraic content is all available; this is
-    pure unfolding of compute_pure's let-bindings):
-    1. Let raw := bytes.map (·.val), main_len := raw.length - raw.length%4.
-       Since bytes.length < CHUNK_SIZE, also main_len < CHUNK_SIZE, so
-       chunked_len = main_len - main_len%CHUNK_SIZE = 0 and chunked = [].
-    2. The outer loop on [] is the identity → state stays (b₀, 0_av, 0_bv).
-    3. rem_chunk = main_bytes; chunks4 main_bytes has all-length-4 chunks.
-    4. Apply `inner_combine_trailing_from_zero` with
-       chunks := chunks4 main_bytes, trailing := raw.drop main_len.
-    5. chunks.flatten ++ trailing = main_bytes ++ remainder = raw, so the
-       result % MOD matches imp_loop (self.a, self.b) raw % MOD.
-    6. By `adler32_run_eq_imp_loop_mod_of_lt`, this equals adler32_spec. -/
+    adler32_spec componentwise. Special case used as a warm-up to the general
+    `compute_pure_eq_spec` below; proved here directly by reducing the outer
+    loop on `[]` to the identity and invoking `compute_pure_tail_correct`. -/
 theorem compute_pure_eq_spec_short (self : Adler32) (bytes : List Std.U8)
     (ha : self.a.val < MOD) (hb : self.b.val < MOD)
     (h_short : bytes.length < CHUNK_SIZE) :
@@ -1011,45 +993,17 @@ theorem compute_pure_eq_spec_empty (self : Adler32)
 
 /-! ## Status
 
-What's done in this file:
-* All definitions (`adler32_step`, `adler32_run`, `adler32_spec`, `inner_step`,
-  `outer_step`, `trailing_step`, `compute_pure`, `imp_loop`, `lane`,
-  `weighted_sum`).
-* `adler32_run` ≡ `imp_loop` mod MOD (foundation of the modular arithmetic).
-* `adler32_run`'s result is always < MOD when init is reduced.
-* `imp_loop_append`, `imp_loop_fst`, `imp_loop_snd`: structural / closed-form facts.
-* `inner_loop_lane_eq`: the inner vector loop = 4 parallel scalar `imp_loop`s.
-* `imp_loop_four`: closed form `(a+∑, b+4a+(4,3,2,1)·c)` for one 4-byte chunk.
-* `weighted_sum_append`, `weighted_sum_quad`: structural.
-* `flatten_length_of_all_len4`, `lane_length`: lane / flatten bookkeeping.
-* **`flat_weighted_sum_eq_lanes`** — the vector→scalar identity (heart of the proof):
-    `weighted_sum(flat) + 1·av[1] + 2·av[2] + 3·av[3] = 4·Σ bv[i]`.
-* **`adjustment_collapses_mod`** — modular bookkeeping for compute_pure's
-  combination step: `(b + 4·sumBv + (MOD−av[1]) + 2(MOD−av[2]) + 3(MOD−av[3])) % MOD
-  = (b + weighted_sum_flat) % MOD`.
+**Theorem 2** (`compute_pure_eq_spec`): ✅ **fully proved**. Zero sorries in
+its body and all helper lemmas. Built from:
+* Vector→scalar identity (`flat_weighted_sum_eq_lanes`)
+* Modular adjustment (`adjustment_collapses_mod`, `combine_b_correct`)
+* Outer-loop collapse (`outer_loop_collapse`, `inner_step_foldl_mod_eq`)
+* Tail correctness (`compute_pure_tail_correct`,
+  `compute_pure_tail_mod_invariant`, `compute_pure_tail_absorb_prev`)
+* `List.toChunks` plumbing (`toChunks_flatten_eq`, `toChunks_chunks_len`,
+  `toChunks_length_of_dvd`)
 
-What's left for **Theorem 2** (`compute_pure_eq_spec`):
-
-  (d) **Outer-loop induction**: each outer-loop iteration processes a full
-      CHUNK_SIZE chunk, then mods. By `adler32_run_eq_imp_loop_mod` we can
-      defer mods. Standard list-induction argument.
-
-  (e) **Assembly**: chain the vector identity, the adjustment lemma, the
-      outer-loop induction, and the foundation lemmas. The chain is:
-        compute_pure  =                                              (definitionally)
-        outer_loop ; inner_loop ; combination ; trailing
-                      =  (by inner_loop_lane_eq) per-lane imp_loops  (structural)
-                      =  (by closed forms) imp_loop on flat bytes    (algebraic)
-                      =  (by foundation lemma) adler32_run mod MOD   (mod-arithmetic)
-
-      Remaining glue is essentially: extract the av, bv that come out of
-      compute_pure's `foldl` chain; show they satisfy the vector identity;
-      apply `adjustment_collapses_mod`; bundle into the final mod equality.
-
-Estimated remaining effort for theorem 2: ~300-500 lines (down from 500-800
-since the two algebraic cores are now proved).
-
-For **Theorem 1** (`compute_refines_compute_pure`), the work is:
+**Theorem 1** (`compute_refines_compute_pure`): in progress. The work is:
 
   (a) Add a "value-tracking" postcondition to each `compute_loopN_safe_aux`.
       Currently they're `⦃ _ => True ⦄`; they need to expose the exact final
@@ -1072,7 +1026,7 @@ For **Theorem 1** (`compute_refines_compute_pure`), the work is:
 
 Estimated remaining effort for theorem 1: ~1000-1500 lines of Lean.
 
-## Theorem stubs (intentionally sorry'd) -/
+## Theorem 1 stub -/
 
 /-! ### Theorem 1 — extraction faithfully tracks the pure model
 
