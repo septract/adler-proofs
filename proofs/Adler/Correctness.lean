@@ -1296,17 +1296,11 @@ The pure model's `inner_step` is exactly this: `av' = av + sub`, `bv' = bv + av'
 Postcondition tracks `(a_vec, b_vec)` after foldl `inner_step` over the
 remaining chunks (viewed as `List Nat` via `(·.val)`). -/
 
-/-- The chunks produced by `chunks_exact s 4`, viewed as `List (List Nat)` via
-    `chunk_nat`, equal `chunks4` applied to `s.val.map (·.val)` (when length divides 4).
-    **Sorry'd**: the attach/map gymnastics around Aeneas's `chunks_exact` plumbing
-    are persistently fiddly; the underlying math (`toChunksExact_4_eq_chunks4`)
-    is proved. -/
-theorem chunks_exact_chunks_nat (s : Slice Std.U8)
-    (iter : core.slice.iter.ChunksExact Std.U8)
-    (heq : core.slice.Slice.chunks_exact s 4#usize = ok iter)
-    (h_div : s.val.length % 4 = 0) :
-    iter.chunks.map chunk_nat = chunks4 (s.val.map (·.val)) := by
-  sorry
+/-- The byte-list for a U8 chunk (used in `inner_step`). -/
+def chunk_nat (c : Slice Std.U8) : List Nat := c.val.map (·.val)
+
+/-- View a U32X4 as `Fin 4 → Nat` via element value. -/
+def U32X4.toFin4 (v : algo.U32X4) : Fin 4 → Nat := fun i => (v.val[i.val]!).val
 
 /-- Value-tracking spec for `rem_assign`: result element at i equals `v[i] % m`. -/
 theorem U32X4_rem_assign_val_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val) :
@@ -1334,12 +1328,6 @@ theorem U32X4_rem_assign_val_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val
   simp_all [Slice.setAtNat, Array.from_slice]
   refine ⟨rfl, rfl, rfl⟩
 
-/-- The byte-list for a U8 chunk (used in `inner_step`). -/
-def chunk_nat (c : Slice Std.U8) : List Nat := c.val.map (·.val)
-
-/-- View a U32X4 as `Fin 4 → Nat` via element value. -/
-def U32X4.toFin4 (v : algo.U32X4) : Fin 4 → Nat := fun i => (v.val[i.val]!).val
-
 /-- `List.toChunksExact 4` of a length-divisible-by-4 list equals (as a chunking)
     our structural `chunks4`, modulo a `List.map (·.val)`. -/
 theorem toChunksExact_4_eq_chunks4 : ∀ (xs : List Std.U8), xs.length % 4 = 0 →
@@ -1366,6 +1354,39 @@ theorem toChunksExact_4_eq_chunks4 : ∀ (xs : List Std.U8), xs.length % 4 = 0 �
   | [a, b, c], h => by simp at h
 termination_by xs => xs.length
 decreasing_by simp_wf; omega
+
+/-- Bridge lemma: `iter.chunks.map (·.val)` equals raw `toChunksExact`'s
+    first component, when `iter` is from `chunks_exact`. -/
+theorem chunks_exact_iter_val (s : Slice Std.U8) (n : Std.Usize) (hn : 0 < n.val)
+    (iter : core.slice.iter.ChunksExact Std.U8)
+    (heq : core.slice.Slice.chunks_exact s n = ok iter) :
+    iter.chunks.map (·.val) = (List.toChunksExact n.val hn s.val).1 := by
+  unfold core.slice.Slice.chunks_exact at heq
+  simp [hn] at heq
+  rw [← heq]
+  -- Goal: (toChunksExact ...).1.attach.map (fun x => ⟨x.val, _⟩) |>.map (·.val) = (toChunksExact ...).1
+  -- Compose: attach.map (fun x => (⟨x.val, _⟩ : Slice U8).val) = attach.map (fun x => x.val)
+  -- = (toChunksExact ...).1.map id = (toChunksExact ...).1
+  have h_attach : ∀ {α : Type} (l : List α), l.attach.map (fun x => x.val) = l := by
+    intro α l
+    have := @List.attach_map_val α α l id
+    simpa using this
+  simp [List.map_map, Function.comp_def, h_attach]
+
+/-- The chunks produced by `chunks_exact s 4`, viewed as `List (List Nat)` via
+    `chunk_nat`, equal `chunks4` applied to `s.val.map (·.val)` (when length divides 4). -/
+theorem chunks_exact_chunks_nat (s : Slice Std.U8)
+    (iter : core.slice.iter.ChunksExact Std.U8)
+    (heq : core.slice.Slice.chunks_exact s 4#usize = ok iter)
+    (h_div : s.val.length % 4 = 0) :
+    iter.chunks.map chunk_nat = chunks4 (s.val.map (·.val)) := by
+  have h_pos : (0 : Nat) < (4#usize).val := by decide
+  have h_val := chunks_exact_iter_val s 4#usize h_pos iter heq
+  have h_eq1 : iter.chunks.map chunk_nat
+             = (iter.chunks.map (·.val)).map (List.map (·.val)) := by
+    rw [List.map_map]; rfl
+  rw [h_eq1, h_val]
+  exact toChunksExact_4_eq_chunks4 s.val h_div
 
 /-- For a length-4 chunk, `inner_step` reads exactly `(sub[0], sub[1], sub[2], sub[3])`. -/
 private theorem inner_step_unfold_len4 (av bv : Fin 4 → Nat) (sub : List Nat)
