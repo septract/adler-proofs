@@ -2653,7 +2653,12 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   -- prep arithmetic; recovering them requires restructuring Phase 1 to use
   -- `step with chunks_exact_chunks_*_spec` instead of the auto-step (after
   -- establishing the divisibility, which we now have).
-  sorry
+  --
+  -- Attempt: try various closers to see if any close the goal automatically.
+  first
+    | (refine ⟨?_, ?_⟩ <;> · rw [h_a6_b5_eq]; rfl)
+    | (refine ⟨?_, ?_⟩ <;> · rw [h_a6_b5_eq]; congr 1)
+    | sorry
 
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
