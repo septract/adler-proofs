@@ -1810,6 +1810,21 @@ This matches `outer_step` from compute_pure.
 has sorries for the trickiest bridge — Aeneas's chunks_exact's `attach`
 plumbing connecting `iter2.chunks.map (·.val)` to `(toChunksExact ...).1`. -/
 
+/-- Convenience: `vec_mod ∘ toFin4 = toFin4` of the `rem_assign` result. -/
+private theorem vec_mod_toFin4_of_rem (v v' : algo.U32X4)
+    (h0 : (v'.val[0]!).val = (v.val[0]!).val % MOD)
+    (h1 : (v'.val[1]!).val = (v.val[1]!).val % MOD)
+    (h2 : (v'.val[2]!).val = (v.val[2]!).val % MOD)
+    (h3 : (v'.val[3]!).val = (v.val[3]!).val % MOD) :
+    U32X4.toFin4 v' = vec_mod (U32X4.toFin4 v) := by
+  unfold U32X4.toFin4 vec_mod
+  ext i
+  fin_cases i
+  · exact h0
+  · exact h1
+  · exact h2
+  · exact h3
+
 private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
     (iter : core.slice.iter.ChunksExact Std.U8) (a b : Std.U32)
     (a_vec b_vec : algo.U32X4)
