@@ -2519,6 +2519,9 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   --
   -- The remaining task is symbolic: chain all these *_post hypotheses together
   -- and apply Nat arithmetic. ~150-250 lines of mechanical rewriting.
+  unfold compute_pure compute_pure_tail
+  simp only
+  -- Now compute_pure is expanded to its let-chain. We need to align with Aeneas's state.
   sorry
 
 set_option maxHeartbeats 4000000 in
