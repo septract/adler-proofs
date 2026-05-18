@@ -1296,8 +1296,17 @@ The pure model's `inner_step` is exactly this: `av' = av + sub`, `bv' = bv + av'
 Postcondition tracks `(a_vec, b_vec)` after foldl `inner_step` over the
 remaining chunks (viewed as `List Nat` via `(·.val)`). -/
 
-/-- View a U32X4 as `Fin 4 → Nat` via element value. -/
-def U32X4.toFin4 (v : algo.U32X4) : Fin 4 → Nat := fun i => (v.val[i.val]!).val
+/-- The chunks produced by `chunks_exact s 4`, viewed as `List (List Nat)` via
+    `chunk_nat`, equal `chunks4` applied to `s.val.map (·.val)` (when length divides 4).
+    **Sorry'd**: connects Aeneas's `attach`/`map` plumbing in `chunks_exact` to
+    `toChunksExact_4_eq_chunks4`. The math is clear; the attach gymnastics are
+    not. -/
+theorem chunks_exact_chunks_nat (s : Slice Std.U8)
+    (iter : core.slice.iter.ChunksExact Std.U8)
+    (h : core.slice.Slice.chunks_exact s 4#usize = ok iter)
+    (h_div : s.val.length % 4 = 0) :
+    iter.chunks.map chunk_nat = chunks4 (s.val.map (·.val)) := by
+  sorry
 
 /-- Value-tracking spec for `rem_assign`: result element at i equals `v[i] % m`. -/
 theorem U32X4_rem_assign_val_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val) :
@@ -1327,6 +1336,9 @@ theorem U32X4_rem_assign_val_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val
 
 /-- The byte-list for a U8 chunk (used in `inner_step`). -/
 def chunk_nat (c : Slice Std.U8) : List Nat := c.val.map (·.val)
+
+/-- View a U32X4 as `Fin 4 → Nat` via element value. -/
+def U32X4.toFin4 (v : algo.U32X4) : Fin 4 → Nat := fun i => (v.val[i.val]!).val
 
 /-- `List.toChunksExact 4` of a length-divisible-by-4 list equals (as a chunking)
     our structural `chunks4`, modulo a `List.map (·.val)`. -/
@@ -1795,6 +1807,34 @@ private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
       U32X4.toFin4 p.2.2 = result.2.2 ⦄ := by
   sorry
 
+
+/-! ### Theorem 1 — main assembly
+
+The full proof of `compute_refines_compute_pure` would parallel
+`compute_no_panic` in PanicFreedom.lean, swapping each `compute_loopN_safe`
+for the value-tracking `compute_loopN_correct`. The structure:
+
+  Phase 1: prep arithmetic (i2, i3, splits, i6, i7, chunk_end, chunks_exact)
+  Phase 2: step with compute_loop0_correct → tracks outer-loop result
+  Phase 3: chunks_exact for remainder_chunk
+  Phase 4: step with compute_loop1_correct → tracks rem_chunk inner-loop
+  Phase 5: b2 = b1 + i10, rem_assigns, mul_assign, combine + slice_iter
+  Phase 6: step with compute_loop2_correct → a' = a + sum a_vec
+  Phase 7: slice.iter on a4, step with compute_loop3_correct
+  Phase 8: slice.iter on remainder, step with compute_loop4_correct
+  Phase 9: a6 % MOD, b5 % MOD, cast to U16, return ok
+
+Each step's postcondition lines up with one piece of `compute_pure`:
+- compute_loop0_correct's result matches compute_pure's outer-loop foldl
+- compute_loop1_correct's result matches the inner_step foldl in compute_pure_tail
+- compute_loop2/3_correct match the a += sum av, b += sum (adjusted bv) lines
+- compute_loop4_correct matches the trailing-byte foldl in compute_pure_tail
+
+After phase 9, the existential witnesses ha, hb come from a.val % MOD < MOD < 2^16
+and similarly for b.
+
+The proof is sorried pending completion of `compute_loop0_correct`'s body
+(the only loop-correct theorem still sorry'd). -/
 
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
