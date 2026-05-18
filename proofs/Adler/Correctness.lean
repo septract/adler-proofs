@@ -2560,7 +2560,30 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   -- and apply Nat arithmetic. ~150-250 lines of mechanical rewriting.
   unfold compute_pure compute_pure_tail
   simp only
-  -- Now compute_pure is expanded to its let-chain. We need to align with Aeneas's state.
+  -- Establish bytes-level equalities
+  have h_raw_len : (bytes.val.map (·.val)).length = bytes.val.length := by simp
+  -- The bytes carved up by Aeneas matches what compute_pure does:
+  --   bytes1.val.map ·.val = main_bytes (length main_len)
+  --   remainder.val.map ·.val = remainder_list (length bytes.length - main_len)
+  --   chunked_bytes.val.map ·.val = chunked
+  --   remainder_chunk.val.map ·.val = rem_chunk_list
+  have h_bytes1_eq : bytes1.val.map (·.val) =
+      (bytes.val.map (·.val)).take ((bytes.val.map (·.val)).length -
+        (bytes.val.map (·.val)).length % 4) := by
+    rw [bytes1_post3, h_raw_len]
+    simp [List.map_take]
+  have h_remainder_eq : remainder.val.map (·.val) =
+      (bytes.val.map (·.val)).drop ((bytes.val.map (·.val)).length -
+        (bytes.val.map (·.val)).length % 4) := by
+    rw [bytes1_post4, h_raw_len]
+    simp [List.map_drop]
+  -- Use a6_post + List.drop_eq_self_of_zero / drop 0 = id
+  have h_a6_b5_eq : (a6.val, b5.val) =
+      List.foldl trailing_step (a5.val, b4.val) (remainder.val.map (·.val)) := by
+    have := a6_post
+    simp at this
+    exact this
+  -- The remaining work: show a5.val + b4.val match compute_pure_tail's a', b''.
   sorry
 
 set_option maxHeartbeats 4000000 in
