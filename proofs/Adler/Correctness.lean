@@ -1841,7 +1841,13 @@ private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
                       (b.val, U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)
       p.1.val = result.1 ∧ U32X4.toFin4 p.2.1 = result.2.1 ∧
       U32X4.toFin4 p.2.2 = result.2.2 ⦄ := by
-  sorry
+  induction n generalizing iter b a_vec b_vec with
+  | zero =>
+    have hempty : iter.chunks = [] := List.length_eq_zero_iff.mp (by omega)
+    unfold algo.Adler32.compute_loop0
+    simp only [core.slice.iter.IteratorChunksExact.next, hempty]
+    refine ⟨hb, havec, hbvec, ?_, ?_, ?_⟩ <;> simp
+  | succ k ih => sorry
 
 
 /-! ### Theorem 1 — main assembly
