@@ -923,6 +923,70 @@ theorem outer_loop_collapse (a : Nat) (outer_chunks : List (List Nat))
       rw [hfm.2 i]
       simp [List.flatMap_cons, List.foldl_append, inner_c_eq]
 
+/-- `chunks4` distributes over `++` when both summands have length divisible by 4. -/
+theorem chunks4_append : ∀ (xs ys : List Nat), xs.length % 4 = 0 →
+    chunks4 (xs ++ ys) = chunks4 xs ++ chunks4 ys
+  | a :: b :: c :: d :: rest, ys, h => by
+    have h' : rest.length % 4 = 0 := by simp at h; omega
+    simp [chunks4, chunks4_append rest ys h']
+  | [], _, _ => by simp [chunks4]
+  | [_], _, h => by simp at h
+  | [_, _], _, h => by simp at h
+  | [_, _, _], _, h => by simp at h
+
+/-- `compute_pure_tail` result is invariant under mod-MOD equivalent starting state. -/
+theorem compute_pure_tail_mod_invariant (a b b' : Nat) (rem trailing : List Nat)
+    (av₀ av₀' bv₀ bv₀' : Fin 4 → Nat)
+    (h_b : b % MOD = b' % MOD)
+    (h_av : ∀ i, av₀ i % MOD = av₀' i % MOD)
+    (h_bv : ∀ i, bv₀ i % MOD = bv₀' i % MOD) :
+    compute_pure_tail a b rem trailing av₀ bv₀ =
+    compute_pure_tail a b' rem trailing av₀' bv₀' := by
+  unfold compute_pure_tail
+  dsimp only
+  -- inner_step foldl results agree mod MOD componentwise.
+  have hfm := inner_step_foldl_mod_eq av₀ av₀' bv₀ bv₀' (chunks4 rem) h_av h_bv
+  simp only at hfm
+  set p := (chunks4 rem).foldl inner_step (av₀, bv₀)
+  set p' := (chunks4 rem).foldl inner_step (av₀', bv₀')
+  -- vec_mod p.1 = vec_mod p'.1 (as functions): both are `fun i => p.1 i % MOD` etc.
+  have vm_av : vec_mod p.1 = vec_mod p'.1 := by
+    funext i; exact hfm.1 i
+  have vm_bv : vec_mod p.2 = vec_mod p'.2 := by
+    funext i; exact hfm.2 i
+  -- b adjustments also match mod MOD: (b + rem.length * a) ≡ (b' + rem.length * a) mod MOD.
+  have hb_eq : (b + rem.length * a) % MOD = (b' + rem.length * a) % MOD := by
+    rw [Nat.add_mod, h_b, ← Nat.add_mod]
+  -- The final value compares two foldl trailing_step. Their starting (a, b) parts
+  -- agree mod MOD (a part is identical; b part agrees mod MOD). So the trailing
+  -- results agree mod MOD componentwise. Then final % MOD gives identical pairs.
+  rw [vm_av, vm_bv]
+  -- Now goal is: foldl trailing_step (a, X) trailing  vs  foldl trailing_step (a, X') trailing
+  -- where X and X' differ only by the (b + ...) % MOD vs (b' + ...) % MOD term.
+  -- Use imp_loop_mod_eq.
+  have hmod := imp_loop_mod_eq
+    (a + vec_mod p'.1 ⟨0, by simp⟩ + vec_mod p'.1 ⟨1, by simp⟩ +
+        vec_mod p'.1 ⟨2, by simp⟩ + vec_mod p'.1 ⟨3, by simp⟩,
+     (b + rem.length * a) % MOD +
+      vec_mod p'.2 ⟨0, by simp⟩ * 4 +
+      (vec_mod p'.2 ⟨1, by simp⟩ * 4 + (MOD - vec_mod p'.1 ⟨1, by simp⟩)) +
+      (vec_mod p'.2 ⟨2, by simp⟩ * 4 + (MOD - vec_mod p'.1 ⟨2, by simp⟩) * 2) +
+      (vec_mod p'.2 ⟨3, by simp⟩ * 4 + (MOD - vec_mod p'.1 ⟨3, by simp⟩) * 3))
+    (a + vec_mod p'.1 ⟨0, by simp⟩ + vec_mod p'.1 ⟨1, by simp⟩ +
+        vec_mod p'.1 ⟨2, by simp⟩ + vec_mod p'.1 ⟨3, by simp⟩,
+     (b' + rem.length * a) % MOD +
+      vec_mod p'.2 ⟨0, by simp⟩ * 4 +
+      (vec_mod p'.2 ⟨1, by simp⟩ * 4 + (MOD - vec_mod p'.1 ⟨1, by simp⟩)) +
+      (vec_mod p'.2 ⟨2, by simp⟩ * 4 + (MOD - vec_mod p'.1 ⟨2, by simp⟩) * 2) +
+      (vec_mod p'.2 ⟨3, by simp⟩ * 4 + (MOD - vec_mod p'.1 ⟨3, by simp⟩) * 3))
+    trailing rfl
+    (by simp only [hb_eq])
+  ext
+  · simp only
+    exact hmod.1
+  · simp only
+    exact hmod.2
+
 /-! ### Sanity check: empty-bytes case
 
 Demonstrates the framework end-to-end on the simplest possible input. The
@@ -1029,19 +1093,38 @@ theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
 content of the proof: vector accumulators + chunked mod reductions ≡ byte-wise
 modular running sums. -/
 
-theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8) :
+theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8)
+    (ha : self.a.val < MOD) (hb : self.b.val < MOD) :
     compute_pure self bytes.val = adler32_spec self bytes.val := by
+  -- Final assembly. Pieces in hand:
+  --   * outer_loop_collapse: outer-loop state mod-equals inner_step over all sub-chunks.
+  --   * compute_pure_tail_mod_invariant: tail result depends only on starting state mod MOD.
+  --   * compute_pure_tail_correct: tail from zero state = adler32_run.
+  --   * chunks4_append: chunks4 distributes over ++ for length-divisible-by-4 lists.
+  -- The chain:
+  --   compute_pure self bytes
+  --   = (def) compute_pure_tail self.a self.b rem_chunk remainder outer_state.av outer_state.bv
+  --       where outer_state.av, .bv are modded inner_step result over chunked.
+  --   = (mod_invariant) compute_pure_tail self.a (self.b + outer.length·CHUNK_SIZE·a) rem_chunk
+  --       remainder (inner over chunks4 chunked from 0).1 (... .2)
+  --   = (chunks4_append) compute_pure_tail self.a (self.b + chunked.length·a) rem_chunk
+  --       remainder (inner over chunks4 chunked from 0).1 (...) ... but the b adjustment matches
+  --   = compute_pure_tail self.a self.b main_bytes remainder 0 0
+  --   = (compute_pure_tail_correct) adler32_run init main_bytes ++ remainder
+  --   = adler32_run init raw = adler32_spec self bytes.
+  -- Substantial Lean assembly; sorry'd for now.
   sorry
 
 /-! ## Top-level — `compute` realizes the spec -/
 
-theorem compute_correct (self : Adler32) (bytes : Slice Std.U8) :
+theorem compute_correct (self : Adler32) (bytes : Slice Std.U8)
+    (ha : self.a.val < MOD) (hb : self.b.val < MOD) :
     let (a, b) := adler32_spec self bytes.val
     ∃ ha : a < 2^16, ∃ hb : b < 2^16,
       algo.Adler32.compute self bytes
         = ok { a := Std.UScalar.ofNatCore a ha, b := Std.UScalar.ofNatCore b hb } := by
   rw [show adler32_spec self bytes.val = compute_pure self bytes.val from
-    (compute_pure_eq_spec self bytes).symm]
+    (compute_pure_eq_spec self bytes ha hb).symm]
   exact compute_refines_compute_pure self bytes
 
 end Adler
