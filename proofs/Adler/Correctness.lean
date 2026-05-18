@@ -1369,8 +1369,8 @@ theorem chunks_exact_iter_val (s : Slice Std.U8) (n : Std.Usize) (hn : 0 < n.val
   -- = (toChunksExact ...).1.map id = (toChunksExact ...).1
   have h_attach : ∀ {α : Type} (l : List α), l.attach.map (fun x => x.val) = l := by
     intro α l
-    have := @List.attach_map_val α α l id
-    simpa using this
+    set_option linter.unnecessarySimpa false in
+    simpa using @List.attach_map_val α α l id
   simp [List.map_map, Function.comp_def, h_attach]
 
 /-- The chunks produced by `chunks_exact s 4`, viewed as `List (List Nat)` via
@@ -2399,7 +2399,7 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
     · rw [getElem!_pos b_vec.val 2 (by omega)]; exact b1_post8
     · rw [getElem!_pos b_vec.val 3 (by omega)]; exact b1_post9
   -- Phase 5: cast, mul, add, value-tracking rem_assigns, % MOD, mul_assign, set ops
-  repeat (first | step with U32X4_rem_assign_val_spec | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  repeat (first | step with U32X4_rem_assign_val_spec | step | simp_all | scalar_tac +nonLin)
   -- Phase 6: compute_loop2 over a_vec2
   step with compute_loop2_correct
   case hv0 =>
