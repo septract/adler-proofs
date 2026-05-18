@@ -1388,6 +1388,29 @@ theorem chunks_exact_chunks_nat (s : Slice Std.U8)
   rw [h_eq1, h_val]
   exact toChunksExact_4_eq_chunks4 s.val h_div
 
+/-- WP-form spec for `chunks_exact s 4` with value tracking: when `s.val.length`
+    divides 4, the resulting iter's chunks (viewed as `List (List Nat)`) equal
+    `chunks4` of `s.val.map (·.val)`. Suitable for use with `step with`. -/
+theorem chunks_exact_chunks_nat_spec (s : Slice Std.U8) (h_div : s.val.length % 4 = 0) :
+    core.slice.Slice.chunks_exact s 4#usize ⦃ iter =>
+      iter.chunks.map chunk_nat = chunks4 (s.val.map (·.val)) ∧
+      iter.chunks.length = s.val.length / 4 ∧
+      iter.remainder.val.length = 0 ∧
+      ∀ c ∈ iter.chunks, c.val.length = 4 ⦄ := by
+  have h_pos : (0 : Nat) < (4#usize).val := by decide
+  -- Use the @[step] form by extracting the existential and proving each conjunct.
+  -- chunks_exact is total when chunk_size > 0, so we can compute the result.
+  have h_call := chunks_exact_spec (T := Std.U8) s 4#usize h_pos
+  have ⟨iter, h_eq, h_post⟩ := Aeneas.Std.WP.spec_imp_exists h_call
+  apply Aeneas.Std.WP.exists_imp_spec
+  refine ⟨iter, h_eq, ?_, ?_, ?_, ?_⟩
+  · exact chunks_exact_chunks_nat s iter h_eq h_div
+  · simpa using h_post.1
+  · have := h_post.2.1
+    simp at this
+    rw [this]; omega
+  · exact h_post.2.2
+
 /-- For a length-4 chunk, `inner_step` reads exactly `(sub[0], sub[1], sub[2], sub[3])`. -/
 private theorem inner_step_unfold_len4 (av bv : Fin 4 → Nat) (sub : List Nat)
     (hlen : sub.length = 4) (i : Fin 4) :
@@ -1872,7 +1895,7 @@ private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
       have hMOD_eq : algo.Adler32.compute.MOD.val = MOD := by simp [algo.Adler32.compute.MOD, MOD]
       have hMOD_pos : 0 < algo.Adler32.compute.MOD.val := by rw [hMOD_eq]; decide
       have hchunk_div : chunk.val.length % 4 = 0 := by rw [hchunk_len]; decide
-      step              -- chunks_exact chunk 4
+      step with chunks_exact_chunks_nat_spec  -- chunks_exact chunk 4 + value tracking
       step with compute_loop0_loop0_correct  -- inner loop with value tracking
       step              -- cast i to U32
       step              -- i1 * a
@@ -1880,8 +1903,106 @@ private theorem compute_loop0_correct_aux (n : Nat) (i : Std.Usize)
       step with U32X4_rem_assign_val_spec  -- a_vec2
       step with U32X4_rem_assign_val_spec  -- b_vec2
       step              -- b1 % MOD
-      sorry
+      -- The key alignment: outer_step a (b, av, bv) (chunk_nat chunk) = (b2.val, toFin4 a_vec2, toFin4 b_vec2)
+      have h_av2 : U32X4.toFin4 a_vec2 = vec_mod (U32X4.toFin4 a_vec1) := by
+        apply vec_mod_toFin4_of_rem
+        · rw [a_vec2_post1, hMOD_eq]
+        · rw [a_vec2_post2, hMOD_eq]
+        · rw [a_vec2_post3, hMOD_eq]
+        · rw [a_vec2_post4, hMOD_eq]
+      have h_bv2 : U32X4.toFin4 b_vec2 = vec_mod (U32X4.toFin4 b_vec1) := by
+        apply vec_mod_toFin4_of_rem
+        · rw [b_vec2_post1, hMOD_eq]
+        · rw [b_vec2_post2, hMOD_eq]
+        · rw [b_vec2_post3, hMOD_eq]
+        · rw [b_vec2_post4, hMOD_eq]
+      -- The outer_step bridge
+      have h_outer :
+          outer_step a.val (b.val, U32X4.toFin4 a_vec, U32X4.toFin4 b_vec) (chunk_nat chunk) =
+          (b2.val, U32X4.toFin4 a_vec2, U32X4.toFin4 b_vec2) := by
+        unfold outer_step
+        dsimp only
+        -- chunks4 (chunk_nat chunk) = iter2.chunks.map chunk_nat
+        rw [show chunks4 (chunk_nat chunk) = iter2.chunks.map chunk_nat from iter2_post1.symm]
+        -- The foldl matches a_vec1_post1/a_vec1_post2
+        have h_foldl :
+            (List.map chunk_nat iter2.chunks).foldl inner_step
+                (U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)
+              = (U32X4.toFin4 a_vec1, U32X4.toFin4 b_vec1) := by
+          have h1 := a_vec1_post1
+          have h2 := a_vec1_post2
+          rw [Prod.mk.injEq]
+          exact ⟨h1.symm, h2.symm⟩
+        rw [h_foldl]
+        dsimp only
+        rw [h_av2, h_bv2]
+        -- b' = (b.val + CHUNK_SIZE * a.val) % MOD = b2.val
+        congr 1
+        rw [b2_post, b1_post, i2_post, i1_post, hcast, hMOD_eq]
+      -- Bounds for ih
+      have h_b2_bnd : b2.val ≤ 65535 := by
+        rw [b2_post]
+        have := Nat.mod_lt b1.val hMOD_pos
+        have hmod : algo.Adler32.compute.MOD.val < 65536 := by simp [algo.Adler32.compute.MOD]
+        omega
+      have h_avec2_lt : U32X4.allLt a_vec2 MOD := by
+        rw [← hMOD_eq]
+        refine ⟨?_, ?_, ?_, ?_⟩
+        · rw [a_vec2_post1]; exact Nat.mod_lt _ hMOD_pos
+        · rw [a_vec2_post2]; exact Nat.mod_lt _ hMOD_pos
+        · rw [a_vec2_post3]; exact Nat.mod_lt _ hMOD_pos
+        · rw [a_vec2_post4]; exact Nat.mod_lt _ hMOD_pos
+      have h_bvec2_lt : U32X4.allLt b_vec2 MOD := by
+        rw [← hMOD_eq]
+        refine ⟨?_, ?_, ?_, ?_⟩
+        · rw [b_vec2_post1]; exact Nat.mod_lt _ hMOD_pos
+        · rw [b_vec2_post2]; exact Nat.mod_lt _ hMOD_pos
+        · rw [b_vec2_post3]; exact Nat.mod_lt _ hMOD_pos
+        · rw [b_vec2_post4]; exact Nat.mod_lt _ hMOD_pos
+      have h_chunks_len_le : chunks.length ≤ k := by
+        have : (chunk :: chunks).length ≤ k + 1 := hchunks.symm ▸ hrem
+        simp at this; omega
+      -- Apply ih
+      have ih_app := ih { chunks := chunks, remainder := iter.remainder } b2 a_vec2 b_vec2
+                       h_chunks_len_le hchunks_len h_b2_bnd h_avec2_lt h_bvec2_lt
+      apply Aeneas.Std.WP.exists_imp_spec
+      have ⟨p, hp, hpp⟩ := Aeneas.Std.WP.spec_imp_exists ih_app
+      refine ⟨p, hp, ?_⟩
+      -- The postcondition uses an unfolded U32X4.allLt form
+      have hlen21 : p.2.1.val.length = 4 := p.2.1.property
+      have hlen22 : p.2.2.val.length = 4 := p.2.2.property
+      have e0 : p.2.1.val[0]! = p.2.1.val[0] := getElem!_pos _ _ (by omega)
+      have e1 : p.2.1.val[1]! = p.2.1.val[1] := getElem!_pos _ _ (by omega)
+      have e2 : p.2.1.val[2]! = p.2.1.val[2] := getElem!_pos _ _ (by omega)
+      have e3 : p.2.1.val[3]! = p.2.1.val[3] := getElem!_pos _ _ (by omega)
+      have e0' : p.2.2.val[0]! = p.2.2.val[0] := getElem!_pos _ _ (by omega)
+      have e1' : p.2.2.val[1]! = p.2.2.val[1] := getElem!_pos _ _ (by omega)
+      have e2' : p.2.2.val[2]! = p.2.2.val[2] := getElem!_pos _ _ (by omega)
+      have e3' : p.2.2.val[3]! = p.2.2.val[3] := getElem!_pos _ _ (by omega)
+      obtain ⟨h_bnd, ⟨h21, h22, h23, h24⟩, ⟨h31, h32, h33, h34⟩, hval_b, hval_av, hval_bv⟩ := hpp
+      rw [e0] at h21; rw [e1] at h22; rw [e2] at h23; rw [e3] at h24
+      rw [e0'] at h31; rw [e1'] at h32; rw [e2'] at h33; rw [e3'] at h34
+      refine ⟨h_bnd, h21, h22, h23, h24, h31, h32, h33, h34, ?_, ?_, ?_⟩
+      · rw [hval_b, ← h_outer]
+      · rw [hval_av, ← h_outer]
+      · rw [hval_bv, ← h_outer]
 
+theorem compute_loop0_correct (i : Std.Usize) (iter : core.slice.iter.ChunksExact Std.U8)
+    (a b : Std.U32) (a_vec b_vec : algo.U32X4)
+    (hi : i.val = CHUNK_SIZE)
+    (ha : a.val ≤ 65535)
+    (hb : b.val ≤ 65535)
+    (hcl_outer : ∀ c ∈ iter.chunks, c.val.length = CHUNK_SIZE)
+    (havec : U32X4.allLt a_vec MOD)
+    (hbvec : U32X4.allLt b_vec MOD) :
+    compute_loop0 i iter a b a_vec b_vec ⦃ p =>
+      p.1.val ≤ 65535 ∧ U32X4.allLt p.2.1 MOD ∧ U32X4.allLt p.2.2 MOD ∧
+      let result := (iter.chunks.map chunk_nat).foldl (outer_step a.val)
+                      (b.val, U32X4.toFin4 a_vec, U32X4.toFin4 b_vec)
+      p.1.val = result.1 ∧ U32X4.toFin4 p.2.1 = result.2.1 ∧
+      U32X4.toFin4 p.2.2 = result.2.2 ⦄ :=
+  compute_loop0_correct_aux iter.chunks.length i iter a b a_vec b_vec
+    (le_refl _) hcl_outer hi ha hb havec hbvec
 
 /-! ### Theorem 1 — main assembly
 
@@ -1908,8 +2029,8 @@ Each step's postcondition lines up with one piece of `compute_pure`:
 After phase 9, the existential witnesses ha, hb come from a.val % MOD < MOD < 2^16
 and similarly for b.
 
-The proof is sorried pending completion of `compute_loop0_correct`'s body
-(the only loop-correct theorem still sorry'd). -/
+All `compute_loopN_correct` theorems are now fully proved sorry-free.
+The remaining work is purely the assembly. -/
 
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
