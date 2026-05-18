@@ -667,6 +667,35 @@ theorem inner_combine_from_zero (a b : Nat) (chunks : List (List Nat))
     rw [Nat.add_mod _ (weighted_sum chunks.flatten), Nat.mod_mod, ← Nat.add_mod]
     ring_nf
 
+/-- **Inner-loop + combine + trailing, all from zero state.** The full pipeline
+    for inputs that fit in a single rem_chunk pass (no outer-loop iteration).
+    Result matches `imp_loop` on `chunks.flatten ++ trailing` mod MOD. -/
+theorem inner_combine_trailing_from_zero (a b : Nat) (chunks : List (List Nat))
+    (trailing : List Nat) (h_size : ∀ c ∈ chunks, c.length = 4) :
+    let (av, bv) := chunks.foldl inner_step ((fun _ => 0), (fun _ => 0))
+    let av_m := vec_mod av
+    let bv_m := vec_mod bv
+    let n := chunks.length * 4
+    let a_post := a + av_m ⟨0, by simp⟩ + av_m ⟨1, by simp⟩ +
+                  av_m ⟨2, by simp⟩ + av_m ⟨3, by simp⟩
+    let b_post := combine_b ((b + n * a) % MOD) av_m bv_m
+    let (a_final, b_final) := trailing.foldl trailing_step (a_post, b_post)
+    a_final % MOD = (imp_loop (a, b) (chunks.flatten ++ trailing)).1 % MOD ∧
+    b_final % MOD = (imp_loop (a, b) (chunks.flatten ++ trailing)).2 % MOD := by
+  -- The pre-trailing state (a_post, b_post) agrees with imp_loop (a, b) flat mod MOD.
+  have pre := inner_combine_from_zero a b chunks h_size
+  simp only at pre
+  -- Pull out the concrete state-pair S; let imp_loop_mod_eq do the work.
+  set S : Nat × Nat :=
+    let p := chunks.foldl inner_step ((fun _ => 0), (fun _ => 0))
+    let av_m := vec_mod p.1
+    let bv_m := vec_mod p.2
+    (a + av_m ⟨0, by simp⟩ + av_m ⟨1, by simp⟩ + av_m ⟨2, by simp⟩ + av_m ⟨3, by simp⟩,
+     combine_b ((b + chunks.length * 4 * a) % MOD) av_m bv_m)
+  have hmod_eq := imp_loop_mod_eq S (imp_loop (a, b) chunks.flatten) trailing pre.1 pre.2
+  rw [← imp_loop_append] at hmod_eq
+  exact hmod_eq
+
 /-! ### Sanity check: empty-bytes case
 
 Demonstrates the framework end-to-end on the simplest possible input. The
