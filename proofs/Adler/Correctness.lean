@@ -2336,6 +2336,14 @@ theorem compute_pure_lt_mod (self : Adler32) (bytes : List Std.U8) :
   · exact Nat.mod_lt _ (by decide : 0 < MOD)
 
 set_option maxHeartbeats 4000000 in
+/-- WP-form value-tracking spec for compute. Main work for Theorem 1. -/
+theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
+    algo.Adler32.compute self bytes ⦃ r =>
+      r.a.val = (compute_pure self bytes.val).1 ∧
+      r.b.val = (compute_pure self bytes.val).2 ⦄ := by
+  sorry
+
+set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
     let (a, b) := compute_pure self bytes.val
     ∃ ha : a < 2^16, ∃ hb : b < 2^16,
@@ -2347,10 +2355,25 @@ theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
   have ha_2_16 : (compute_pure self bytes.val).1 < 2^16 := by omega
   have hb_2_16 : (compute_pure self bytes.val).2 < 2^16 := by omega
   refine ⟨ha_2_16, hb_2_16, ?_⟩
-  -- The main equality: algo.Adler32.compute self bytes = ok { ... }
-  -- requires walking through compute's body with value-tracking specs at each loop.
-  -- Structure parallels compute_no_panic. Sorried pending the ~400-line assembly.
-  sorry
+  -- Extract the value-tracking result.
+  have h_val := compute_val_correct self bytes
+  obtain ⟨r, h_eq, h_post⟩ := Aeneas.Std.WP.spec_imp_exists h_val
+  rw [h_eq]
+  have h_ra : r.a.val = (compute_pure self bytes.val).1 := h_post.1
+  have h_rb : r.b.val = (compute_pure self bytes.val).2 := h_post.2
+  obtain ⟨ra, rb⟩ := r
+  simp only at h_ra h_rb
+  -- Goal: ok ⟨ra, rb⟩ = ok ⟨UScalar.ofNatCore .., UScalar.ofNatCore ..⟩
+  -- Use Adler32.mk.injEq to split into fields.
+  -- Strip ok first via Result.ok.injEq, then split Adler32 fields
+  rw [Result.ok.injEq]
+  refine Adler32.mk.injEq _ _ _ _ |>.mpr ⟨?_, ?_⟩
+  · apply Std.UScalar.eq_of_val_eq
+    rw [h_ra]
+    exact (Std.U16.ofNatCore_val_eq ha_2_16).symm
+  · apply Std.UScalar.eq_of_val_eq
+    rw [h_rb]
+    exact (Std.U16.ofNatCore_val_eq hb_2_16).symm
 
 /-! ## Theorem 2 — the pure model implements the Adler-32 spec
 
