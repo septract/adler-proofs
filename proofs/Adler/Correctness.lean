@@ -1325,7 +1325,7 @@ theorem U32X4_rem_assign_val_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val
   step
   unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
   simp [core.slice.iter.IteratorIterMut.next, Slice.len]
-  simp_all [Slice.setAtNat, Array.from_slice]
+  simp_all [Slice.setAtNat]
   refine ⟨rfl, rfl, rfl⟩
 
 /-- `List.toChunksExact 4` of a length-divisible-by-4 list equals (as a chunking)
@@ -1333,7 +1333,7 @@ theorem U32X4_rem_assign_val_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val
 theorem toChunksExact_4_eq_chunks4 : ∀ (xs : List Std.U8), xs.length % 4 = 0 →
     (List.toChunksExact 4 (by decide) xs).1.map (List.map (·.val)) =
     chunks4 (xs.map (·.val))
-  | [], _ => by simp [List.toChunksExact, chunks4]
+  | [], _ => by simp [List.toChunksExact]
   | a :: b :: c :: d :: rest, hd => by
     have h_rest_div : rest.length % 4 = 0 := by simp at hd; omega
     have ih := toChunksExact_4_eq_chunks4 rest h_rest_div
