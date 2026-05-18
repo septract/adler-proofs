@@ -443,6 +443,95 @@ theorem inner_loop_zero_init (chunks : List (List Nat)) (i : Fin 4) :
   · rw [h_fst, imp_loop_fst]; simp
   · rw [h_snd, imp_loop_snd]; simp
 
+/-- The combination expression abstracted as a function of `(av, bv, b)`. -/
+def combine_b (b : Nat) (av bv : Fin 4 → Nat) : Nat :=
+  b + bv ⟨0, by simp⟩ * 4 +
+      (bv ⟨1, by simp⟩ * 4 + (MOD - av ⟨1, by simp⟩)) +
+      (bv ⟨2, by simp⟩ * 4 + (MOD - av ⟨2, by simp⟩) * 2) +
+      (bv ⟨3, by simp⟩ * 4 + (MOD - av ⟨3, by simp⟩) * 3)
+
+/-- **Modular version of `adjustment_collapses_mod`.** Takes the *modular*
+    vector identity (which is what we actually have in compute_pure, where
+    `av` and `bv` come from `vec_mod`). Conclusion: `combine_b` mod MOD =
+    `(b + w)` mod MOD. The proof adds `∑i·av[i]` to both sides to cancel
+    the Nat-subtraction inside `(MOD − av[i])`, then reduces. -/
+theorem combine_b_correct (b w : Nat) (av bv : Fin 4 → Nat)
+    (h_av : ∀ i, av i < MOD)
+    (h_id_mod :
+        (4 * (bv ⟨0, by simp⟩ + bv ⟨1, by simp⟩ +
+              bv ⟨2, by simp⟩ + bv ⟨3, by simp⟩)) % MOD
+      = (w + 1 * av ⟨1, by simp⟩ + 2 * av ⟨2, by simp⟩ +
+              3 * av ⟨3, by simp⟩) % MOD) :
+    combine_b b av bv % MOD = (b + w) % MOD := by
+  unfold combine_b
+  have hle1 : av ⟨1, by simp⟩ ≤ MOD := Nat.le_of_lt (h_av _)
+  have hle2 : av ⟨2, by simp⟩ ≤ MOD := Nat.le_of_lt (h_av _)
+  have hle3 : av ⟨3, by simp⟩ ≤ MOD := Nat.le_of_lt (h_av _)
+  -- Step 1: add (av[1] + 2·av[2] + 3·av[3]) to both sides; LHS becomes
+  -- `b + 4·∑bv + 6·MOD` (Nat-subtractions cancel exactly).
+  set av1 := av ⟨1, by simp⟩
+  set av2 := av ⟨2, by simp⟩
+  set av3 := av ⟨3, by simp⟩
+  set sumBv := bv ⟨0, by simp⟩ + bv ⟨1, by simp⟩ + bv ⟨2, by simp⟩ + bv ⟨3, by simp⟩
+  have e1 : MOD - av1 + av1 = MOD := Nat.sub_add_cancel hle1
+  have e2 : (MOD - av2) * 2 + 2 * av2 = MOD * 2 := by
+    have h := Nat.sub_add_cancel hle2
+    have : (MOD - av2 + av2) * 2 = MOD * 2 := by rw [h]
+    linarith
+  have e3 : (MOD - av3) * 3 + 3 * av3 = MOD * 3 := by
+    have h := Nat.sub_add_cancel hle3
+    have : (MOD - av3 + av3) * 3 = MOD * 3 := by rw [h]
+    linarith
+  have lhs_plus_av :
+      (b + bv ⟨0, by simp⟩ * 4 + (bv ⟨1, by simp⟩ * 4 + (MOD - av1)) +
+       (bv ⟨2, by simp⟩ * 4 + (MOD - av2) * 2) +
+       (bv ⟨3, by simp⟩ * 4 + (MOD - av3) * 3)) + (av1 + 2 * av2 + 3 * av3)
+      = b + 4 * sumBv + 6 * MOD := by
+    simp only [sumBv]; linarith [e1, e2, e3]
+  -- Step 2: take % MOD of both sides; 6·MOD vanishes.
+  have step2 :
+      ((b + bv ⟨0, by simp⟩ * 4 + (bv ⟨1, by simp⟩ * 4 + (MOD - av1)) +
+        (bv ⟨2, by simp⟩ * 4 + (MOD - av2) * 2) +
+        (bv ⟨3, by simp⟩ * 4 + (MOD - av3) * 3)) + (av1 + 2 * av2 + 3 * av3)) % MOD
+      = (b + 4 * sumBv) % MOD := by
+    rw [lhs_plus_av]
+    rw [show b + 4 * sumBv + 6 * MOD = (b + 4 * sumBv) + 6 * MOD from by ring]
+    rw [Nat.add_mul_mod_self_right]
+  -- Step 3: use h_id_mod to replace 4·sumBv with w + ∑i·av[i] under % MOD.
+  have step3 : (b + 4 * sumBv) % MOD =
+               (b + (w + 1 * av1 + 2 * av2 + 3 * av3)) % MOD := by
+    rw [Nat.add_mod b, h_id_mod, ← Nat.add_mod]
+  -- Step 4: chain steps 2 and 3, and cancel `av1 + 2·av2 + 3·av3` mod MOD.
+  rw [show w + 1 * av1 + 2 * av2 + 3 * av3 = w + (av1 + 2 * av2 + 3 * av3) from by ring] at step3
+  rw [show b + (w + (av1 + 2 * av2 + 3 * av3)) = (b + w) + (av1 + 2 * av2 + 3 * av3) from by ring] at step3
+  have step23 := step2.trans step3
+  -- step23: (LHS + S) % MOD = (b + w + S) % MOD  where S = av1 + 2·av2 + 3·av3
+  -- Cancel S via Nat.ModEq.add_right_cancel.
+  have S_eq : av1 + 2 * av2 + 3 * av3 = av1 + 2 * av2 + 3 * av3 := rfl
+  exact Nat.ModEq.add_right_cancel rfl step23
+
+/-! ### Sanity check: empty-bytes case
+
+Demonstrates the framework end-to-end on the simplest possible input. The
+combination step's `6·MOD` baggage from `(MOD−0) + 2·(MOD−0) + 3·(MOD−0)` is
+absorbed by the final `% MOD`. -/
+
+theorem compute_pure_empty (self : Adler32)
+    (ha : self.a.val < MOD) (hb : self.b.val < MOD) :
+    compute_pure self [] = (self.a.val, self.b.val) := by
+  unfold compute_pure
+  simp [List.toChunks, vec_mod]
+  refine ⟨?_, ?_⟩
+  · exact ha
+  · exact hb
+
+/-- Theorem 2 specialized to empty input. -/
+theorem compute_pure_eq_spec_empty (self : Adler32)
+    (ha : self.a.val < MOD) (hb : self.b.val < MOD) :
+    compute_pure self [] = adler32_spec self [] := by
+  rw [compute_pure_empty self ha hb]
+  simp [adler32_spec, adler32_run]
+
 /-! ## Status
 
 What's done in this file:
