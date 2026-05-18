@@ -1119,6 +1119,36 @@ theorem compute_pure_tail_absorb_prev (a b₀ : Nat) (chunked rem trailing : Lis
     simp [List.length_append]; ring_nf
   rw [h_b]
 
+/-- `flatMap chunks4` distributes over `flatten` when each chunk has
+    length divisible by 4. -/
+theorem flatMap_chunks4_eq_chunks4_flatten (chunks : List (List Nat))
+    (h : ∀ c ∈ chunks, c.length % 4 = 0) :
+    chunks.flatMap chunks4 = chunks4 chunks.flatten := by
+  induction chunks with
+  | nil => simp [chunks4]
+  | cons c rest ih =>
+    have hc : c.length % 4 = 0 := h c List.mem_cons_self
+    have hrest : ∀ c' ∈ rest, c'.length % 4 = 0 :=
+      fun c' hc' => h c' (List.mem_cons_of_mem _ hc')
+    rw [List.flatMap_cons, List.flatten_cons, chunks4_append c rest.flatten hc, ih hrest]
+
+/-- For `toChunks n` of a length-divisible-by-`n` list, the chunks count is `length/n`. -/
+theorem toChunks_length_of_dvd (n : Nat) (hn : 0 < n) (xs : List Nat)
+    (h_div : xs.length % n = 0) :
+    (xs.toChunks n).length * n = xs.length := by
+  -- toChunks n xs has chunks of size n + maybe a small tail. When divisible, no tail.
+  -- We won't unfold `toChunks`'s internal accumulator-based 'go'; instead we appeal
+  -- to: `(xs.toChunks n).flatten.length = xs.length` (well-known) and each chunk has
+  -- length ≤ n (and = n in the divisible case). For divisible, total length =
+  -- num_chunks * n. The Lean stdlib lemma `List.toChunks_join` gives the flatten part.
+  sorry
+
+/-- `toChunks n` flattens back to the original (when n > 0). -/
+theorem toChunks_flatten_eq (n : Nat) (hn : 0 < n) (xs : List Nat) :
+    (xs.toChunks n).flatten = xs := by
+  -- Standard Lean lemma; not currently exposed here.
+  sorry
+
 /-- **Theorem 2** in full generality. -/
 theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8)
     (ha : self.a.val < MOD) (hb : self.b.val < MOD) :
@@ -1160,41 +1190,81 @@ theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8)
       Nat.mod_mod_of_dvd main_len (by decide : (4 : Nat) ∣ CHUNK_SIZE) ▸ h_main_div
     have h_cl_div : chunked_len % 4 = 0 := by rw [chunked_len_eq]; omega
     omega
-  -- Remaining assembly — sketch:
-  --
-  -- (1) The compute_pure body after these `set`s is:
-  --     compute_pure_tail a outer_state.1 rem_chunk remainder outer_state.2.1 outer_state.2.2
-  --     where outer_state = outer_chunks.foldl (outer_step a) (b, 0_av, 0_bv).
-  --
-  -- (2) Apply outer_loop_collapse:
-  --     - outer_state.1 % MOD = (b + outer_chunks.length * CHUNK_SIZE * a) % MOD
-  --     - outer_state.2.1 i % MOD = ideal.1 i % MOD     (ideal := inner over outer_chunks.flatMap chunks4)
-  --     - outer_state.2.2 i % MOD = ideal.2 i % MOD
-  --
-  -- (3) Apply compute_pure_tail_mod_invariant to swap (outer_state.*) for the unmodded
-  --     (b + outer_chunks.length * CHUNK_SIZE * a, ideal.1, ideal.2).
-  --
-  -- (4) Two structural facts (provable by induction; not currently in the file):
-  --     - outer_chunks.length * CHUNK_SIZE = chunked.length
-  --       (because outer_chunks = chunked.toChunks CHUNK_SIZE and chunked is CHUNK_SIZE-divisible)
-  --     - outer_chunks.flatMap chunks4 = chunks4 chunked
-  --       (by chunks4_append iterated; each outer_chunk has length CHUNK_SIZE, divisible by 4)
-  --
-  -- (5) Now compute_pure_tail's call matches compute_pure_tail_absorb_prev's LHS
-  --     with chunked := chunked, rem := rem_chunk, h_chunked_div := h_chunked_div,
-  --     h_rem_div := h_rem_div.
-  --     → compute_pure_tail a (b + chunked.length * a) rem_chunk remainder ideal.1 ideal.2
-  --        = compute_pure_tail a b (chunked ++ rem_chunk) remainder 0 0.
-  --
-  -- (6) chunked ++ rem_chunk = main_bytes = raw.take main_len  (by List.take_append_drop).
-  --
-  -- (7) compute_pure_tail_correct: compute_pure_tail a b main_bytes remainder 0 0
-  --     = adler32_run (a, b) (main_bytes ++ remainder)
-  --     = adler32_run (a, b) raw                       (by List.take_append_drop again)
-  --     = adler32_spec self bytes.val                  (by definition).
-  --
-  -- The four substantive lemmas in step (4) are routine list inductions; not done here.
-  sorry
+  -- Structural facts about outer_chunks (rely on sorry'd toChunks lemmas).
+  have h_chunked_dvd_CS : chunked.length % CHUNK_SIZE = 0 := by
+    rw [chunked_eq]
+    have h_cl_le : chunked_len ≤ main_len := by simp [chunked_len_eq]
+    have h_main_le : main_len ≤ raw.length := by simp [main_len_eq]
+    rw [List.take_take, List.length_take]
+    rw [show min (min chunked_len main_len) raw.length = chunked_len from by omega]
+    -- Direct algebraic argument: main_len - main_len % CHUNK_SIZE = (main_len / CHUNK_SIZE) * CHUNK_SIZE,
+    -- and any multiple of CHUNK_SIZE is 0 mod CHUNK_SIZE.
+    have h_eq : main_len - main_len % CHUNK_SIZE = main_len / CHUNK_SIZE * CHUNK_SIZE := by
+      have h1 := Nat.div_add_mod main_len CHUNK_SIZE
+      have h2 : main_len % CHUNK_SIZE ≤ main_len := Nat.mod_le _ _
+      rw [Nat.mul_comm] at h1
+      omega
+    rw [chunked_len_eq, h_eq, Nat.mul_mod_left]
+  have h_outer_len : outer_chunks.length * CHUNK_SIZE = chunked.length :=
+    toChunks_length_of_dvd CHUNK_SIZE (by decide) chunked h_chunked_dvd_CS
+  have h_outer_flatten : outer_chunks.flatten = chunked :=
+    toChunks_flatten_eq CHUNK_SIZE (by decide) chunked
+  -- Each outer chunk has length divisible by 4 (length is CHUNK_SIZE = 4*5552 for all
+  -- but possibly the last; with chunked.length divisible by CHUNK_SIZE, all are exactly CHUNK_SIZE).
+  -- We'll appeal to a sorry'd `outer_chunks_all_len_div4` for now.
+  have h_outer_chunks_div4 : ∀ c ∈ outer_chunks, c.length % 4 = 0 := by
+    sorry
+  -- outer_chunks.flatMap chunks4 = chunks4 chunked.
+  have h_flatMap : outer_chunks.flatMap chunks4 = chunks4 chunked := by
+    rw [flatMap_chunks4_eq_chunks4_flatten outer_chunks h_outer_chunks_div4]
+    rw [h_outer_flatten]
+  -- Convert the compute_pure body's `match` chain into a `compute_pure_tail` call
+  -- with an explicit outer_state.
+  show (let outer_state := outer_chunks.foldl (outer_step self.a.val)
+            ((self.b.val, (fun _ => 0), (fun _ => 0)) : Nat × (Fin 4 → Nat) × (Fin 4 → Nat))
+        compute_pure_tail self.a.val outer_state.1 rem_chunk remainder
+          outer_state.2.1 outer_state.2.2) = adler32_spec self bytes.val
+  set outer_state :=
+    outer_chunks.foldl (outer_step self.a.val)
+      ((self.b.val, (fun _ => 0), (fun _ => 0)) : Nat × (Fin 4 → Nat) × (Fin 4 → Nat))
+    with outer_state_eq
+  have hocollapse := outer_loop_collapse self.a.val outer_chunks self.b.val
+                       (fun _ => 0) (fun _ => 0)
+  simp only at hocollapse
+  set ideal := (outer_chunks.flatMap chunks4).foldl inner_step
+                 ((fun _ => 0 : Fin 4 → Nat), (fun _ => 0 : Fin 4 → Nat))
+    with ideal_eq
+  -- Use mod_invariant to swap outer_state with the (b-adjusted, ideal.1, ideal.2) state.
+  have h_swap := compute_pure_tail_mod_invariant self.a.val outer_state.1
+                  (self.b.val + outer_chunks.length * CHUNK_SIZE * self.a.val)
+                  rem_chunk remainder
+                  outer_state.2.1 ideal.1 outer_state.2.2 ideal.2
+                  hocollapse.1 hocollapse.2.1 hocollapse.2.2
+  rw [h_swap]
+  -- Replace `outer_chunks.length * CHUNK_SIZE` with `chunked.length` via h_outer_len.
+  rw [h_outer_len]
+  -- Replace ideal with the inner_step over chunks4 chunked from 0.
+  have h_ideal_eq : ideal = (chunks4 chunked).foldl inner_step
+                      ((fun _ => 0 : Fin 4 → Nat), (fun _ => 0 : Fin 4 → Nat)) := by
+    rw [ideal_eq, h_flatMap]
+  rw [h_ideal_eq]
+  -- Apply compute_pure_tail_absorb_prev.
+  rw [compute_pure_tail_absorb_prev self.a.val self.b.val chunked rem_chunk remainder
+        h_chunked_div h_rem_div]
+  -- Now goal: compute_pure_tail a b (chunked ++ rem_chunk) remainder 0 0 = adler32_spec self bytes.
+  -- chunked ++ rem_chunk = raw.take main_len.
+  have h_concat_main : chunked ++ rem_chunk = raw.take main_len := by
+    rw [chunked_eq, rem_chunk_eq, List.take_append_drop]
+  rw [h_concat_main]
+  -- chunked.length / 4 implies (raw.take main_len).length % 4 = 0.
+  have h_take_main_div : (raw.take main_len).length % 4 = 0 := by
+    rw [List.length_take]; omega
+  -- Apply compute_pure_tail_correct.
+  rw [compute_pure_tail_correct self.a.val self.b.val (raw.take main_len) remainder
+        h_take_main_div ha hb]
+  -- adler32_run on (take main_len ++ drop main_len) = adler32_run on raw = adler32_spec.
+  rw [remainder_eq, List.take_append_drop]
+  rfl
 
 /-! ## Top-level — `compute` realizes the spec -/
 
