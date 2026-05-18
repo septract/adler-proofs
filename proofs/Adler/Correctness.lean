@@ -1,0 +1,264 @@
+import Adler.Funs
+import Adler.PanicFreedom
+
+/-! # Correctness of `Adler32::compute` against the Adler-32 specification
+
+We follow **Option B (refinement)** from the proof-design note:
+
+```
+       compute_correct
+       /            \
+  thm 1: compute = ok ∘ compute_pure    thm 2: compute_pure = adler32_spec
+       (Aeneas extraction faithful)         (algorithm correctness, pure math)
+```
+
+* **`adler32_spec`** is the simple byte-at-a-time formula. Independent of
+  Aeneas, U32X4, chunking, or any implementation choices.
+* **`compute_pure`** is a faithful pure-Lean transcription of the Rust code:
+  same outer/inner loop structure, same chunk sizes, same deferred mod-MOD
+  reductions, same vector-to-scalar combination at the end. Operates over
+  `List U8` and `Nat`, with no `Result` monad. Its body is a structural
+  composition of folds.
+* **Theorem 1** (`compute_refines_compute_pure`): the Aeneas-extracted
+  `compute` returns `ok (compute_pure self bytes.val)`. Connects panic-freedom
+  + exact value-tracking through every loop body.
+* **Theorem 2** (`compute_pure_eq_spec`): the model's output equals the spec's.
+  This is where the algebraic vector→scalar identity lives — pure manipulation
+  of `List.sum`.
+* **Top-level** (`compute_correct`): trivial composition of (1) and (2).
+
+The math constants `MOD` and `CHUNK_SIZE` and the `U32X4.allLt` predicate are
+shared with `PanicFreedom.lean`. -/
+
+namespace Adler
+
+open Aeneas Aeneas.Std Result
+open algo.Adler32 (compute compute_loop0 compute_loop0_loop0 compute_loop1
+                   compute_loop2 compute_loop3 compute_loop4)
+
+/-! ## Mathematical specification — Adler-32 over a list of bytes
+
+This is what Adler-32 *means*. No vectorization, no chunking, no overflow
+arithmetic. Each byte advances `(a, b)` by `a := (a + byte) mod 65521`
+followed by `b := (b + a) mod 65521`. -/
+
+/-- One step of the spec. State is `(a, b) : Nat × Nat`, both kept < MOD. -/
+def adler32_step (s : Nat × Nat) (byte : Nat) : Nat × Nat :=
+  let a := (s.1 + byte) % MOD
+  let b := (s.2 + a) % MOD
+  (a, b)
+
+/-- Run the spec over a list of bytes. -/
+def adler32_run (init : Nat × Nat) (bytes : List Nat) : Nat × Nat :=
+  bytes.foldl adler32_step init
+
+/-- The spec as an `Adler32 → List U8 → Adler32` function. Reads/writes via
+    `.val` since `Adler32.{a, b}` are `U16` and the spec lives in `Nat`. -/
+def adler32_spec (s : Adler32) (bytes : List Std.U8) : Nat × Nat :=
+  adler32_run (s.a.val, s.b.val) (bytes.map (·.val))
+
+/-! ## Pure model — line-by-line transcription of the Rust algorithm
+
+`compute_pure` mirrors the structure of `algo.Adler32.compute` exactly:
+* split bytes into `main_bytes ++ remainder` where `|remainder| < 4`
+* split `main_bytes` into `chunked ++ rem_chunk` where `|rem_chunk| < CHUNK_SIZE`
+* outer loop over `CHUNK_SIZE`-byte chunks (with mod-MOD reductions at the end of each)
+* one final compute_loop1-style pass over `rem_chunk`'s 4-byte sub-chunks
+* vector → scalar combination (multiply by 4, hand-unrolled adjustments)
+* scalar `a += sum(a_vec)`, `b += sum(adjusted_b_vec)`
+* scalar trailing-byte loop over `remainder`
+* final mod-MOD, pack into U16
+
+State is `(a, b, a_vec, b_vec) : Nat × Nat × (Fin 4 → Nat) × (Fin 4 → Nat)`.
+We keep `a_vec`, `b_vec` as functions `Fin 4 → Nat` for ease of indexing. -/
+
+/-- The 4-byte vectorized step: `a_vec += val; b_vec += a_vec`. Takes a list
+    of byte-values (Nat); the caller is responsible for converting from U8. -/
+def inner_step (acc : (Fin 4 → Nat) × (Fin 4 → Nat)) (sub : List Nat) :
+    (Fin 4 → Nat) × (Fin 4 → Nat) :=
+  let (av, bv) := acc
+  let av' : Fin 4 → Nat := fun i => av i + (sub[i.val]?).getD 0
+  let bv' : Fin 4 → Nat := fun i => bv i + av' i
+  (av', bv')
+
+/-- The mod-MOD reduction applied after each outer chunk. -/
+def vec_mod (v : Fin 4 → Nat) : Fin 4 → Nat := fun i => v i % MOD
+
+/-- Process one outer (CHUNK_SIZE-sized) chunk: inner loop, then mods. -/
+def outer_step (a : Nat) (state : Nat × (Fin 4 → Nat) × (Fin 4 → Nat))
+    (chunk : List Nat) : Nat × (Fin 4 → Nat) × (Fin 4 → Nat) :=
+  let (b, av, bv) := state
+  let sub_chunks := chunk.toChunks 4
+  let (av', bv') := sub_chunks.foldl inner_step (av, bv)
+  let b' := (b + CHUNK_SIZE * a) % MOD
+  (b', vec_mod av', vec_mod bv')
+
+/-- The scalar trailing-byte step (no mod — the final mod happens once at the end). -/
+def trailing_step (s : Nat × Nat) (byte : Nat) : Nat × Nat :=
+  let a := s.1 + byte
+  let b := s.2 + a
+  (a, b)
+
+/-- The pure model. Operates over byte values as `Nat`s, splitting the input
+    once at the U8→Nat boundary so the model itself is monomorphic in `Nat`. -/
+def compute_pure (self : Adler32) (bytes : List Std.U8) : Nat × Nat :=
+  let a := self.a.val
+  let b := self.b.val
+  let raw : List Nat := bytes.map (·.val)
+  let trail_len := raw.length % 4
+  let main_len := raw.length - trail_len
+  let main_bytes := raw.take main_len
+  let remainder := raw.drop main_len
+  let chunk_rem := main_len % CHUNK_SIZE
+  let chunked_len := main_len - chunk_rem
+  let chunked := main_bytes.take chunked_len
+  let rem_chunk := main_bytes.drop chunked_len
+  -- Outer loop
+  let outer_chunks := chunked.toChunks CHUNK_SIZE
+  let (b, av, bv) :=
+    outer_chunks.foldl (outer_step a) (b, (fun _ => 0), (fun _ => 0))
+  -- compute_loop1 (rem_chunk's 4-byte sub-chunks)
+  let sub_chunks := rem_chunk.toChunks 4
+  let (av, bv) := sub_chunks.foldl inner_step (av, bv)
+  let b := (b + rem_chunk.length * a) % MOD
+  let av := vec_mod av
+  let bv := vec_mod bv
+  -- vector → scalar combination
+  let bv0 := bv ⟨0, by simp⟩ * 4
+  let bv1 := bv ⟨1, by simp⟩ * 4 + (MOD - av ⟨1, by simp⟩)
+  let bv2 := bv ⟨2, by simp⟩ * 4 + (MOD - av ⟨2, by simp⟩) * 2
+  let bv3 := bv ⟨3, by simp⟩ * 4 + (MOD - av ⟨3, by simp⟩) * 3
+  let a := a + av ⟨0, by simp⟩ + av ⟨1, by simp⟩ + av ⟨2, by simp⟩ + av ⟨3, by simp⟩
+  let b := b + bv0 + bv1 + bv2 + bv3
+  -- scalar trailing loop
+  let (a, b) := remainder.foldl trailing_step (a, b)
+  -- final mod
+  (a % MOD, b % MOD)
+
+/-! ## Lemma chain for Theorem 2
+
+The vector→scalar identity is the algebraic content of correctness. We build
+to it in three layers:
+
+1. **`adler32_run_eq_imp_mod`**: `adler32_run init xs` equals `imp_loop init xs`
+   reduced mod MOD componentwise. (Modular arithmetic; mods can be deferred.)
+
+2. **`inner_loop_eq_imp`**: the vectorized inner loop's effect on `(av, bv)`,
+   when summed via the adjustment formula `(4·∑bv − ∑i·av) + n·a + ∑av`,
+   equals the no-mod imperative loop's effect on `(a, b)` over the same bytes.
+   This is the heart of the proof — the algebraic identity.
+
+3. **`compute_pure_eq_imp_mod`**: assembling layers (1) and (2) plus the
+   compose-via-`% MOD`-after-each-CHUNK_SIZE reasoning.
+
+Then `compute_pure_eq_spec` is `adler32_run_eq_imp_mod` ∘ `compute_pure_eq_imp_mod`. -/
+
+/-- No-mod imperative scalar loop: `a += byte; b += a` for each byte. -/
+def imp_loop (init : Nat × Nat) (bytes : List Nat) : Nat × Nat :=
+  bytes.foldl trailing_step init
+
+/-- Step preserves mod-MOD equivalence. -/
+theorem trailing_step_mod_eq (s s' : Nat × Nat) (byte : Nat)
+    (ha : s.1 % MOD = s'.1 % MOD) (hb : s.2 % MOD = s'.2 % MOD) :
+    (trailing_step s byte).1 % MOD = (trailing_step s' byte).1 % MOD ∧
+    (trailing_step s byte).2 % MOD = (trailing_step s' byte).2 % MOD := by
+  refine ⟨?_, ?_⟩ <;> simp [trailing_step, Nat.add_mod, ha, hb]
+
+/-- The full loop preserves mod-MOD equivalence. -/
+theorem imp_loop_mod_eq (s s' : Nat × Nat) (bytes : List Nat)
+    (ha : s.1 % MOD = s'.1 % MOD) (hb : s.2 % MOD = s'.2 % MOD) :
+    (imp_loop s bytes).1 % MOD = (imp_loop s' bytes).1 % MOD ∧
+    (imp_loop s bytes).2 % MOD = (imp_loop s' bytes).2 % MOD := by
+  induction bytes generalizing s s' with
+  | nil => exact ⟨ha, hb⟩
+  | cons x xs ih =>
+    simp [imp_loop, List.foldl]
+    have ⟨ha', hb'⟩ := trailing_step_mod_eq s s' x ha hb
+    exact ih _ _ ha' hb'
+
+/-- **Foundation lemma**: `adler32_run` and `imp_loop` agree mod MOD componentwise.
+    True for *any* initial state — no `init < MOD` precondition. -/
+theorem adler32_run_eq_imp_loop_mod (init : Nat × Nat) (bytes : List Nat) :
+    (adler32_run init bytes).1 % MOD = (imp_loop init bytes).1 % MOD ∧
+    (adler32_run init bytes).2 % MOD = (imp_loop init bytes).2 % MOD := by
+  induction bytes generalizing init with
+  | nil =>
+    simp [adler32_run, imp_loop]
+  | cons x xs ih =>
+    simp only [adler32_run, imp_loop, List.foldl]
+    -- adler32_run uses adler32_step (with mods); imp_loop uses trailing_step.
+    -- The two next-states differ but agree mod MOD; use imp_loop_mod_eq via ih.
+    have step_eq_mod :
+        (adler32_step init x).1 % MOD = (trailing_step init x).1 % MOD ∧
+        (adler32_step init x).2 % MOD = (trailing_step init x).2 % MOD := by
+      refine ⟨?_, ?_⟩
+      · simp [adler32_step, trailing_step]
+      · simp [adler32_step, trailing_step]
+    -- ih on (adler32_step init x) gives mod-equiv of folding from there.
+    have ih_a := ih (adler32_step init x)
+    -- We want: foldl adler32_step (adler32_step init x) xs % MOD
+    --        = foldl trailing_step (trailing_step init x) xs % MOD
+    -- ih_a gives: foldl adler32_step ... % MOD = foldl trailing_step (adler32_step init x) xs % MOD.
+    -- Then by imp_loop_mod_eq with hypothesis step_eq_mod, the latter equals
+    -- foldl trailing_step (trailing_step init x) xs % MOD.
+    have h_imp : (List.foldl trailing_step (adler32_step init x) xs).1 % MOD =
+                 (List.foldl trailing_step (trailing_step init x) xs).1 % MOD ∧
+                 (List.foldl trailing_step (adler32_step init x) xs).2 % MOD =
+                 (List.foldl trailing_step (trailing_step init x) xs).2 % MOD :=
+      imp_loop_mod_eq _ _ xs step_eq_mod.1 step_eq_mod.2
+    exact ⟨ih_a.1.trans h_imp.1, ih_a.2.trans h_imp.2⟩
+
+/-- `adler32_run` always returns components < MOD when started reduced. -/
+theorem adler32_run_lt_mod (init : Nat × Nat) (bytes : List Nat)
+    (ha : init.1 < MOD) (hb : init.2 < MOD) :
+    (adler32_run init bytes).1 < MOD ∧ (adler32_run init bytes).2 < MOD := by
+  induction bytes generalizing init with
+  | nil => exact ⟨ha, hb⟩
+  | cons x xs ih =>
+    simp only [adler32_run, List.foldl]
+    exact ih _ (Nat.mod_lt _ (by decide)) (Nat.mod_lt _ (by decide))
+
+/-- Specialized form: drops the outer `% MOD` on the LHS when init is reduced. -/
+theorem adler32_run_eq_imp_loop_mod_of_lt (init : Nat × Nat) (bytes : List Nat)
+    (ha : init.1 < MOD) (hb : init.2 < MOD) :
+    (adler32_run init bytes).1 = (imp_loop init bytes).1 % MOD ∧
+    (adler32_run init bytes).2 = (imp_loop init bytes).2 % MOD := by
+  have ⟨hra, hrb⟩ := adler32_run_lt_mod init bytes ha hb
+  have ⟨h1, h2⟩ := adler32_run_eq_imp_loop_mod init bytes
+  exact ⟨(Nat.mod_eq_of_lt hra).symm.trans h1, (Nat.mod_eq_of_lt hrb).symm.trans h2⟩
+
+/-! ## Theorem 1 — extraction faithfully tracks the pure model
+
+The Aeneas-extracted `compute` returns `ok (a_final, b_final)` where the
+final `(a, b)` are exactly those produced by `compute_pure`. -/
+
+set_option maxHeartbeats 4000000 in
+theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
+    let (a, b) := compute_pure self bytes.val
+    ∃ ha : a < 2^16, ∃ hb : b < 2^16,
+      algo.Adler32.compute self bytes
+        = ok { a := Std.UScalar.ofNatCore a ha, b := Std.UScalar.ofNatCore b hb } := by
+  sorry
+
+/-! ## Theorem 2 — the pure model implements the Adler-32 spec
+
+`compute_pure` and `adler32_spec` agree on every input. This is the pure-math
+content of the proof: vector accumulators + chunked mod reductions ≡ byte-wise
+modular running sums. -/
+
+theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8) :
+    compute_pure self bytes.val = adler32_spec self bytes.val := by
+  sorry
+
+/-! ## Top-level — `compute` realizes the spec -/
+
+theorem compute_correct (self : Adler32) (bytes : Slice Std.U8) :
+    let (a, b) := adler32_spec self bytes.val
+    ∃ ha : a < 2^16, ∃ hb : b < 2^16,
+      algo.Adler32.compute self bytes
+        = ok { a := Std.UScalar.ofNatCore a ha, b := Std.UScalar.ofNatCore b hb } := by
+  rw [show adler32_spec self bytes.val = compute_pure self bytes.val from
+    (compute_pure_eq_spec self bytes).symm]
+  exact compute_refines_compute_pure self bytes
+
+end Adler
