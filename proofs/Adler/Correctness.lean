@@ -2704,6 +2704,145 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
     refine Prod.ext ?_ ?_
     · exact h1
     · exact h2
+  -- Align b1.val with compute_pure's outer-foldl .1 component
+  have h_outer_b : b1.val =
+      ((bytes.val.map (fun (b : Std.U8) => b.val)).take
+          ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+            (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4) |>.take
+          ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+            (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4 -
+          ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+            (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4) % CHUNK_SIZE) |>.toChunks
+            CHUNK_SIZE |>.foldl (outer_step self.a.val)
+            (self.b.val, (fun _ => 0), (fun _ => 0))).1 := by
+    have h := b1_post10
+    rw [h_zero_vec] at h
+    rw [h_iter_align, h_chunked_eq] at h
+    exact h
+  -- Bind the giant outer/inner foldl subexpressions for readability.
+  -- We bind them to the SAME form used by h_outer_b / h_outer_av_bv (take-of-take form),
+  -- so those hypotheses match outer_res.{1,2} after set substitutes in the goal.
+  set bmap : List Nat := bytes.val.map (fun (b : Std.U8) => b.val) with h_bmap_def
+  set main_len : Nat := bmap.length - bmap.length % 4 with h_ml_def
+  set cs_off : Nat := main_len - main_len % CHUNK_SIZE with h_csoff_def
+  set chunked_take : List Nat := (bmap.take main_len).take cs_off with h_ct_def
+  set rem_chunk_drop : List Nat := (bmap.take main_len).drop cs_off with h_rcd_def
+  set rem_drop : List Nat := bmap.drop main_len with h_rd_def
+  set outer_res :=
+      (List.foldl (outer_step self.a.val)
+        (self.b.val, (fun _ : Fin 4 => 0), (fun _ : Fin 4 => 0))
+        (chunked_take.toChunks CHUNK_SIZE)) with h_or_def
+  set inner_p :=
+      (List.foldl inner_step outer_res.2 (chunks4 rem_chunk_drop)) with h_ip_def
+  -- Align (toFin4 a_vec1, toFin4 b_vec1) with inner_p.
+  -- a_vec1_post1 uses iter / iter1 form; we need to convert to chunked_take / rem_chunk_drop.
+  have h_chunked_eq' : chunked_bytes.val.map (fun (b : Std.U8) => b.val) = chunked_take := h_chunked_eq
+  have h_rem_chunk_eq' : remainder_chunk.val.map (fun (b : Std.U8) => b.val) = rem_chunk_drop :=
+    h_rem_chunk_eq
+  have h_remainder_eq' : remainder.val.map (fun (b : Std.U8) => b.val) = rem_drop :=
+    h_remainder_eq
+  have h_a_vec1_p : U32X4.toFin4 a_vec1 = inner_p.1 := by
+    have h := a_vec1_post1
+    rw [h_zero_vec, h_iter_align, h_iter1_align, h_chunked_eq', h_rem_chunk_eq'] at h
+    exact h
+  have h_b_vec1_p : U32X4.toFin4 b_vec1 = inner_p.2 := by
+    have h := a_vec1_post2
+    rw [h_zero_vec, h_iter_align, h_iter1_align, h_chunked_eq', h_rem_chunk_eq'] at h
+    exact h
+  -- Length bound for remainder_chunk
+  have h_rc_len_lt : remainder_chunk.val.length < 22208 := by
+    rw [chunked_bytes_post4]; simp; omega
+  -- Cast preserves value
+  have h_rc_len_val : (Std.UScalar.cast Std.UScalarTy.U32 remainder_chunk.len).val =
+      remainder_chunk.val.length := by
+    have h1 : remainder_chunk.len.val = remainder_chunk.val.length := by simp [Std.Slice.len]
+    rw [Std.UScalar.cast_val_mod_pow_of_inBounds_eq]
+    · exact h1
+    · simp [Std.UScalarTy.numBits]; omega
+  -- Map preserves length
+  have h_rc_map_len : (remainder_chunk.val.map (fun (b : Std.U8) => b.val)).length =
+      remainder_chunk.val.length := by simp
+  -- Now align a5.val = a' = self.a + Σ vec_mod inner_p.1 i
+  have h_av_len : a_vec1.val.length = 4 := a_vec1.property
+  have h_av2_len : a_vec2.val.length = 4 := a_vec2.property
+  have h_bv1_len : b_vec1.val.length = 4 := b_vec1.property
+  have h_bv2_len : b_vec2.val.length = 4 := b_vec2.property
+  have h_bv3_len : b_vec3.val.length = 4 := b_vec3.property
+  -- Bridge [i]! to [i]
+  have h_av1_e0 : a_vec1.val[0]! = a_vec1.val[0] := getElem!_pos _ _ (by omega)
+  have h_av1_e1 : a_vec1.val[1]! = a_vec1.val[1] := getElem!_pos _ _ (by omega)
+  have h_av1_e2 : a_vec1.val[2]! = a_vec1.val[2] := getElem!_pos _ _ (by omega)
+  have h_av1_e3 : a_vec1.val[3]! = a_vec1.val[3] := getElem!_pos _ _ (by omega)
+  have h_av2_e0 : a_vec2.val[0]! = a_vec2.val[0] := getElem!_pos _ _ (by omega)
+  have h_av2_e1 : a_vec2.val[1]! = a_vec2.val[1] := getElem!_pos _ _ (by omega)
+  have h_av2_e2 : a_vec2.val[2]! = a_vec2.val[2] := getElem!_pos _ _ (by omega)
+  have h_av2_e3 : a_vec2.val[3]! = a_vec2.val[3] := getElem!_pos _ _ (by omega)
+  have h_bv1_e0 : b_vec1.val[0]! = b_vec1.val[0] := getElem!_pos _ _ (by omega)
+  have h_bv1_e1 : b_vec1.val[1]! = b_vec1.val[1] := getElem!_pos _ _ (by omega)
+  have h_bv1_e2 : b_vec1.val[2]! = b_vec1.val[2] := getElem!_pos _ _ (by omega)
+  have h_bv1_e3 : b_vec1.val[3]! = b_vec1.val[3] := getElem!_pos _ _ (by omega)
+  have h_bv2_e0 : b_vec2.val[0]! = b_vec2.val[0] := getElem!_pos _ _ (by omega)
+  have h_bv2_e1 : b_vec2.val[1]! = b_vec2.val[1] := getElem!_pos _ _ (by omega)
+  have h_bv2_e2 : b_vec2.val[2]! = b_vec2.val[2] := getElem!_pos _ _ (by omega)
+  have h_bv2_e3 : b_vec2.val[3]! = b_vec2.val[3] := getElem!_pos _ _ (by omega)
+  have h_bv3_e0 : b_vec3.val[0]! = b_vec3.val[0] := getElem!_pos _ _ (by omega)
+  have h_bv3_e1 : b_vec3.val[1]! = b_vec3.val[1] := getElem!_pos _ _ (by omega)
+  have h_bv3_e2 : b_vec3.val[2]! = b_vec3.val[2] := getElem!_pos _ _ (by omega)
+  have h_bv3_e3 : b_vec3.val[3]! = b_vec3.val[3] := getElem!_pos _ _ (by omega)
+  -- toFin4 a_vec2 = vec_mod inner_p.1 via a_vec2_postN + h_a_vec1_p
+  have h_toFin4_a_vec2 : U32X4.toFin4 a_vec2 = vec_mod inner_p.1 := by
+    have h_rem : ∀ i (hi : i < 4), (a_vec2.val[i]!).val = (a_vec1.val[i]!).val % MOD := by
+      intro i hi
+      match i, hi with
+      | 0, _ => rw [h_av2_e0, h_av1_e0]; exact a_vec2_post1
+      | 1, _ => rw [h_av2_e1, h_av1_e1]; exact a_vec2_post2
+      | 2, _ => rw [h_av2_e2, h_av1_e2]; exact a_vec2_post3
+      | 3, _ => rw [h_av2_e3, h_av1_e3]; exact a_vec2_post4
+    have h1 := vec_mod_toFin4_of_rem a_vec1 a_vec2
+      (h_rem 0 (by omega)) (h_rem 1 (by omega))
+      (h_rem 2 (by omega)) (h_rem 3 (by omega))
+    rw [h1, h_a_vec1_p]
+  have h_toFin4_b_vec2 : U32X4.toFin4 b_vec2 = vec_mod inner_p.2 := by
+    have h_rem : ∀ i (hi : i < 4), (b_vec2.val[i]!).val = (b_vec1.val[i]!).val % MOD := by
+      intro i hi
+      match i, hi with
+      | 0, _ => rw [h_bv2_e0, h_bv1_e0]; exact b_vec2_post1
+      | 1, _ => rw [h_bv2_e1, h_bv1_e1]; exact b_vec2_post2
+      | 2, _ => rw [h_bv2_e2, h_bv1_e2]; exact b_vec2_post3
+      | 3, _ => rw [h_bv2_e3, h_bv1_e3]; exact b_vec2_post4
+    have h1 := vec_mod_toFin4_of_rem b_vec1 b_vec2
+      (h_rem 0 (by omega)) (h_rem 1 (by omega))
+      (h_rem 2 (by omega)) (h_rem 3 (by omega))
+    rw [h1, h_b_vec1_p]
+  -- Helper: sum of 4-element U32X4 = sum of toFin4 components
+  have h_sum_toFin4 : ∀ (v : algo.U32X4),
+      (v.val.map (fun (x : Std.U32) => x.val)).sum =
+        U32X4.toFin4 v ⟨0, by simp⟩ + U32X4.toFin4 v ⟨1, by simp⟩ +
+        U32X4.toFin4 v ⟨2, by simp⟩ + U32X4.toFin4 v ⟨3, by simp⟩ := by
+    intro v
+    unfold U32X4.toFin4
+    have h_len : v.val.length = 4 := v.property
+    obtain ⟨v0, v1, v2, v3, hv⟩ : ∃ v0 v1 v2 v3, v.val = [v0, v1, v2, v3] := by
+      match v.val, h_len with
+      | [a, b, c, d], _ => exact ⟨a, b, c, d, rfl⟩
+    rw [hv]
+    simp [List.sum_cons]
+    ring
+  -- Now establish: a5.val = self.a.val + Σᵢ vec_mod inner_p.1 ⟨i, _⟩
+  have h_a5_eq : a5.val = self.a.val +
+      vec_mod inner_p.1 ⟨0, by simp⟩ + vec_mod inner_p.1 ⟨1, by simp⟩ +
+      vec_mod inner_p.1 ⟨2, by simp⟩ + vec_mod inner_p.1 ⟨3, by simp⟩ := by
+    rw [a5_post, h_sum_toFin4 a_vec2, h_toFin4_a_vec2]
+    ring
+  -- b3.val = (outer_res.1 + remainder_chunk_len * self.a.val) % MOD
+  have h_foldl_iter_to_outer : (List.foldl (outer_step self.a.val)
+        (self.b.val, U32X4.toFin4 (Array.repeat 4#usize 0#u32),
+          U32X4.toFin4 (Array.repeat 4#usize 0#u32))
+        (List.map chunk_nat iter.chunks)).1 = outer_res.1 := by
+    rw [← b1_post10, h_outer_b]
+  have h_b3_eq : b3.val = (outer_res.1 +
+      (remainder_chunk.val.map (fun (b : Std.U8) => b.val)).length * self.a.val) % MOD := by
+    rw [b3_post, h_foldl_iter_to_outer, h_rc_len_val, ← h_rc_map_len]
   sorry
 
 set_option maxHeartbeats 4000000 in
