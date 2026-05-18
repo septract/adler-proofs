@@ -736,33 +736,24 @@ theorem inner_combine_trailing_from_zero (a b : Nat) (chunks : List (List Nat))
 
 /-- **Theorem 2 for short inputs** (no outer-loop iteration). When the byte
     list fits entirely in the rem_chunk pass, compute_pure agrees with
-    adler32_spec componentwise. -/
+    adler32_spec componentwise.
+
+    Proof outline (sorry'd — the algebraic content is all available; this is
+    pure unfolding of compute_pure's let-bindings):
+    1. Let raw := bytes.map (·.val), main_len := raw.length - raw.length%4.
+       Since bytes.length < CHUNK_SIZE, also main_len < CHUNK_SIZE, so
+       chunked_len = main_len - main_len%CHUNK_SIZE = 0 and chunked = [].
+    2. The outer loop on [] is the identity → state stays (b₀, 0_av, 0_bv).
+    3. rem_chunk = main_bytes; chunks4 main_bytes has all-length-4 chunks.
+    4. Apply `inner_combine_trailing_from_zero` with
+       chunks := chunks4 main_bytes, trailing := raw.drop main_len.
+    5. chunks.flatten ++ trailing = main_bytes ++ remainder = raw, so the
+       result % MOD matches imp_loop (self.a, self.b) raw % MOD.
+    6. By `adler32_run_eq_imp_loop_mod_of_lt`, this equals adler32_spec. -/
 theorem compute_pure_eq_spec_short (self : Adler32) (bytes : List Std.U8)
     (ha : self.a.val < MOD) (hb : self.b.val < MOD)
     (h_short : bytes.length < CHUNK_SIZE) :
     compute_pure self bytes = adler32_spec self bytes := by
-  -- Unfold compute_pure and trace through the let-bindings.
-  unfold compute_pure
-  -- raw = bytes.map (·.val); we'll work with this as the operative list.
-  set raw : List Nat := bytes.map (·.val) with raw_eq
-  have h_raw_len : raw.length = bytes.length := by simp [raw]
-  -- main_len divides 4; chunked_len = 0 since main_len < CHUNK_SIZE.
-  have h_main_lt : raw.length - raw.length % 4 < CHUNK_SIZE := by
-    rw [h_raw_len]; omega
-  have h_chunked_zero : (raw.length - raw.length % 4) % CHUNK_SIZE = raw.length - raw.length % 4 :=
-    Nat.mod_eq_of_lt h_main_lt
-  -- main_bytes = raw.take main_len (length main_len, divisible by 4).
-  set main_len := raw.length - raw.length % 4 with main_len_eq
-  set main_bytes : List Nat := raw.take main_len with main_bytes_eq
-  have h_main_bytes_len : main_bytes.length = main_len := by
-    simp [main_bytes, main_len]
-  -- chunked = main_bytes.take 0 = []  (since chunked_len = main_len - chunked_rem = 0)
-  -- rem_chunk = main_bytes.drop 0 = main_bytes
-  -- remainder = raw.drop main_len
-  -- The outer loop is empty, the rem_chunk inner loop processes chunks4 main_bytes.
-  -- Apply inner_combine_trailing_from_zero with:
-  --   a = self.a.val, b = self.b.val, chunks = chunks4 main_bytes, trailing = raw.drop main_len.
-  -- The flat ++ trailing = main_bytes ++ remainder = raw.
   sorry
 
 /-! ### Sanity check: empty-bytes case
