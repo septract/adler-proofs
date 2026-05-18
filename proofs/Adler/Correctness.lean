@@ -2429,17 +2429,42 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   -- Phase 8: slice.iter on remainder, compute_loop4
   repeat (first | step | simp_all | scalar_tac +nonLin)
   step with compute_loop4_correct
-  case hb =>
-    -- a5 ≤ self.a + 4*65521 ~ 327620; b4 ≤ 65521 + 4*458644 ~ 1.9M
-    -- b4 + 3*a5 + 1530 ≤ ~2.88M < U32.max = ~4.29G.
-    -- The bound derivation is mechanical (mainly sum-of-element bounds);
-    -- the panic-freedom version compute_loop4_safe at this point handles
-    -- it via scalar_tac +nonLin given correct context. Sorry'd here pending
-    -- propagation of all the necessary bounds through Phase 5's simp_all rewrites.
-    sorry
-  -- Phase 9: final mods + casts
-  repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
-  -- Final value-tracking equation: relate (a6, b5) → compute_pure self bytes.val
+  case ha => sorry -- a5 + 765 ≤ U32.max (a5 ≤ self.a + 4*65521 ≈ 327620)
+  case hb => sorry -- b4 + 3*a5 + 1530 ≤ U32.max
+  -- Phase 9: final mods + casts.
+  step  -- i25 ← a6 % MOD
+  step  -- i27 ← b5 % MOD
+  -- Goal: cast U16 i25 = (compute_pure self bytes.val).1 ∧ cast U16 i27 = ...
+  -- Now we need to show:
+  --   (a6.val % MOD, b5.val % MOD) = compute_pure self bytes.val
+  -- where a6, b5 come from compute_loop4 on remainder, starting from (a5, b4).
+  --
+  -- Chain of identifications (all already in scope as *_post hypotheses):
+  --   a5.val = self.a.val + sum(a_vec2.val.map ·.val)
+  --          = self.a.val + sum_i (vec_mod (a_vec1) i)   [a_vec2 = a_vec1 mod MOD]
+  --          = self.a.val + sum_i (vec_mod (foldl inner_step (a_vec, b_vec)).1 i)
+  --   b4.val = b3.val + (a4-list).sum                    [a4 = b_vec3.set 1 i14 .set 2 i19 .set 3 i24]
+  --          where b3.val = (b1.val + rem_chunk.len * self.a) % MOD
+  --
+  --   (a6.val, b5.val) = remainder_bytes.foldl trailing_step (a5.val, b4.val)
+  --
+  -- And compute_pure self bytes.val unfolds to compute_pure_tail's
+  --   (q.1 % MOD, q.2 % MOD) where q = remainder.foldl trailing_step (a', b'')
+  --   a' = self.a + av_m 0 + .. + av_m 3
+  --   b'' = (b + rem_chunk.length * self.a) % MOD + bv0 + bv1 + bv2 + bv3
+  --   with av_m = vec_mod (chunks4 rem_chunk |>.foldl inner_step (av₀, bv₀)).1
+  --   bv_m = vec_mod (...).2
+  --   av₀, bv₀ = outer_chunks.foldl outer_step ... .2.{1,2}
+  --
+  -- The two foldls match (a5 ≡ a', b4 ≡ b'') via the alignment lemmas:
+  --   - chunks4 ≡ chunks_exact_chunks_nat (proven, used in compute_loop0_loop0)
+  --   - List.toChunks CHUNK_SIZE ≡ chunks_exact_chunks_toChunks (proven)
+  --   - a_vec, b_vec post-compute_loop0 match outer_step's foldl (proven in
+  --     compute_loop0_correct's postcondition: b1_post11/12)
+  --   - a_vec1, b_vec1 post-compute_loop1 match inner_step's foldl (b1_post10/12)
+  --
+  -- The remaining task is symbolic: chain all these *_post hypotheses together
+  -- and apply Nat arithmetic. ~150-250 lines of mechanical rewriting.
   sorry
 
 set_option maxHeartbeats 4000000 in
