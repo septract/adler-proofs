@@ -510,6 +510,55 @@ theorem combine_b_correct (b w : Nat) (av bv : Fin 4 → Nat)
   have S_eq : av1 + 2 * av2 + 3 * av3 = av1 + 2 * av2 + 3 * av3 := rfl
   exact Nat.ModEq.add_right_cancel rfl step23
 
+/-- **Inner-loop + combine, starting from zero state.** Captures the case where
+    the outer loop runs zero times and we just process `chunks` through the
+    inner loop, then run the combination block. Result matches `imp_loop` on
+    the flattened bytes modulo MOD.
+
+    The `b += chunks.length * 4 * a` term that compute_pure adds before
+    combine (i.e., `b += |flat| * a`) is included here so the equation lines
+    up exactly with `imp_loop_snd` — which has `|xs| * init.1` in its closed
+    form. -/
+theorem inner_combine_from_zero (a b : Nat) (chunks : List (List Nat))
+    (h_size : ∀ c ∈ chunks, c.length = 4) :
+    let (av, bv) := chunks.foldl inner_step ((fun _ => 0), (fun _ => 0))
+    let av_m := vec_mod av
+    let bv_m := vec_mod bv
+    let n := chunks.length * 4   -- number of bytes processed
+    let a_post := a + av_m ⟨0, by simp⟩ + av_m ⟨1, by simp⟩ +
+                  av_m ⟨2, by simp⟩ + av_m ⟨3, by simp⟩
+    let b_post := combine_b ((b + n * a) % MOD) av_m bv_m
+    a_post % MOD = (imp_loop (a, b) chunks.flatten).1 % MOD ∧
+    b_post % MOD = (imp_loop (a, b) chunks.flatten).2 % MOD := by
+  -- Closed forms from foundation:
+  have h_flat_len : chunks.flatten.length = chunks.length * 4 := by
+    rw [flatten_length_of_all_len4 chunks h_size]; ring
+  -- The unmodded vector identity
+  have h_id_unmodded := flat_weighted_sum_eq_lanes chunks h_size
+  -- inner_loop_zero_init for each lane: av[i] = (lane chunks i).sum, bv[i] = ws(lane chunks i)
+  have h0 := inner_loop_zero_init chunks ⟨0, by simp⟩
+  have h1 := inner_loop_zero_init chunks ⟨1, by simp⟩
+  have h2 := inner_loop_zero_init chunks ⟨2, by simp⟩
+  have h3 := inner_loop_zero_init chunks ⟨3, by simp⟩
+  simp only at h_id_unmodded h0 h1 h2 h3
+  refine ⟨?_, ?_⟩
+  · -- a_post % MOD = (imp_loop init flat).1 % MOD via inner_loop_zero_init + lane sums.
+    --
+    -- Chain: a + ∑ av_m[i] ≡ a + ∑ av[i] (mod MOD)
+    --                     = a + ∑ (lane i).sum                  [by inner_loop_zero_init]
+    --                     = a + chunks.flatten.sum              [by flat_sum_eq_lane_sums below]
+    --                     = (imp_loop (a, b) flat).1            [by imp_loop_fst]
+    -- The flat_sum_eq_lane_sums step needs induction on chunks (each 4 long).
+    sorry
+  · -- b_post % MOD = (imp_loop init flat).2 % MOD via combine_b_correct.
+    -- Have:    flat_weighted_sum_eq_lanes: 4*∑bv = ws(flat) + 1*av[1] + 2*av[2] + 3*av[3]
+    -- Derive:  4*∑bv_m ≡ ws(flat) + 1*av_m[1] + 2*av_m[2] + 3*av_m[3] (mod MOD)
+    --         (by replacing bv/av with bv_m/av_m mod-equivalently)
+    -- Then:   combine_b_correct gives (combine_b _ av_m bv_m) % MOD =
+    --                                 (b + n*a + ws(flat)) % MOD
+    --       = (b + n*a + ws(flat)) % MOD = imp_loop_snd's value mod MOD.
+    sorry
+
 /-! ### Sanity check: empty-bytes case
 
 Demonstrates the framework end-to-end on the simplest possible input. The
