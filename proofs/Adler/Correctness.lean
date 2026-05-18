@@ -857,6 +857,72 @@ theorem inner_step_foldl_mod_eq (av av' bv bv' : Fin 4 → Nat)
       exact (hb.add (ha.add (Nat.ModEq.refl ((c[i.val]?).getD 0))) :
               bv i + (av i + _) ≡ bv' i + (av' i + _) [MOD MOD])
 
+/-- **Outer-loop collapse**: the outer loop's intermediate mods don't change
+    the cumulative result mod MOD. Equivalent (mod MOD) to running inner_step
+    on all the concatenated sub-chunks at once, with b adjusted by
+    `outer_chunks.length * CHUNK_SIZE * a`. -/
+theorem outer_loop_collapse (a : Nat) (outer_chunks : List (List Nat))
+    (b₀ : Nat) (av₀ bv₀ : Fin 4 → Nat) :
+    let state := outer_chunks.foldl (outer_step a) (b₀, av₀, bv₀)
+    let all_subs := outer_chunks.flatMap chunks4
+    let inner_final := all_subs.foldl inner_step (av₀, bv₀)
+    state.1 % MOD = (b₀ + outer_chunks.length * CHUNK_SIZE * a) % MOD ∧
+    (∀ i, state.2.1 i % MOD = inner_final.1 i % MOD) ∧
+    (∀ i, state.2.2 i % MOD = inner_final.2 i % MOD) := by
+  induction outer_chunks generalizing b₀ av₀ bv₀ with
+  | nil => simp
+  | cons c rest ih =>
+    -- After one outer iteration, the new state is (b', av_m, bv_m).
+    -- Apply ih to rest starting from this state.
+    set inner_c := (chunks4 c).foldl inner_step (av₀, bv₀) with inner_c_eq
+    set b' := (b₀ + CHUNK_SIZE * a) % MOD with b'_eq
+    set av_m := vec_mod inner_c.1 with av_m_eq
+    set bv_m := vec_mod inner_c.2 with bv_m_eq
+    have ih' := ih b' av_m bv_m
+    simp only at ih'
+    -- The state after c :: rest is rest.foldl (outer_step a) (outer_step a (b₀, av₀, bv₀) c).
+    -- outer_step a (b₀, av₀, bv₀) c = (b', av_m, bv_m), so state = rest.foldl ... (b', av_m, bv_m).
+    have state_eq : (c :: rest).foldl (outer_step a) (b₀, av₀, bv₀) =
+                    rest.foldl (outer_step a) (b', av_m, bv_m) := by
+      simp only [List.foldl, outer_step, b'_eq, av_m_eq, bv_m_eq, inner_c_eq]
+    rw [state_eq]
+    -- For the b-component: state.1 % MOD = (b' + rest.length * CHUNK_SIZE * a) % MOD
+    --                                    = (b₀ + (rest.length + 1) * CHUNK_SIZE * a) % MOD.
+    refine ⟨?_, ?_, ?_⟩
+    · -- b-component
+      rw [ih'.1, b'_eq]
+      -- (((b₀ + CHUNK_SIZE * a) % MOD) + rest.length * CHUNK_SIZE * a) % MOD =
+      --   (b₀ + (rest.length + 1) * CHUNK_SIZE * a) % MOD
+      conv_lhs => rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
+      simp [List.length_cons]; ring_nf
+    · -- av-component
+      intro i
+      rw [ih'.2.1 i]
+      -- ((c :: rest).flatMap chunks4).foldl inner_step (av₀, bv₀) = (rest.flatMap chunks4).foldl inner_step (av', bv')
+      -- where (av', bv') = (chunks4 c).foldl inner_step (av₀, bv₀) = inner_c.
+      -- Use inner_step_foldl_mod_eq: (av_m, bv_m) ≡ (inner_c.1, inner_c.2) mod MOD, so foldls match mod MOD.
+      have h_av_eq : ∀ j, av_m j % MOD = inner_c.1 j % MOD :=
+        fun j => by simp [av_m_eq, vec_mod]
+      have h_bv_eq : ∀ j, bv_m j % MOD = inner_c.2 j % MOD :=
+        fun j => by simp [bv_m_eq, vec_mod]
+      have hfm := inner_step_foldl_mod_eq av_m inner_c.1 bv_m inner_c.2
+                    (rest.flatMap chunks4) h_av_eq h_bv_eq
+      simp only at hfm
+      rw [hfm.1 i]
+      simp [List.flatMap_cons, List.foldl_append, inner_c_eq]
+    · -- bv-component (symmetric to av-component)
+      intro i
+      rw [ih'.2.2 i]
+      have h_av_eq : ∀ j, av_m j % MOD = inner_c.1 j % MOD :=
+        fun j => by simp [av_m_eq, vec_mod]
+      have h_bv_eq : ∀ j, bv_m j % MOD = inner_c.2 j % MOD :=
+        fun j => by simp [bv_m_eq, vec_mod]
+      have hfm := inner_step_foldl_mod_eq av_m inner_c.1 bv_m inner_c.2
+                    (rest.flatMap chunks4) h_av_eq h_bv_eq
+      simp only at hfm
+      rw [hfm.2 i]
+      simp [List.flatMap_cons, List.foldl_append, inner_c_eq]
+
 /-! ### Sanity check: empty-bytes case
 
 Demonstrates the framework end-to-end on the simplest possible input. The
