@@ -137,22 +137,25 @@ def trailing_step (s : Nat × Nat) (byte : Nat) : Nat × Nat :=
   (a, b)
 
 /-- Process rem_chunk's 4-byte sub-chunks, then combination, then trailing loop,
-    then final mod. Used as a building block of `compute_pure`. -/
+    then final mod. Used as a building block of `compute_pure`.
+
+    Defined using `.1`/`.2` projections rather than `match` to keep the term
+    structure stable under rewriting (so that proofs about it can apply
+    `inner_combine_trailing_from_zero` directly). -/
 def compute_pure_tail (a b : Nat) (rem_chunk : List Nat) (remainder : List Nat)
     (av₀ bv₀ : Fin 4 → Nat) : Nat × Nat :=
-  let sub_chunks := chunks4 rem_chunk
-  let (av, bv) := sub_chunks.foldl inner_step (av₀, bv₀)
-  let b := (b + rem_chunk.length * a) % MOD
-  let av := vec_mod av
-  let bv := vec_mod bv
-  let bv0 := bv ⟨0, by simp⟩ * 4
-  let bv1 := bv ⟨1, by simp⟩ * 4 + (MOD - av ⟨1, by simp⟩)
-  let bv2 := bv ⟨2, by simp⟩ * 4 + (MOD - av ⟨2, by simp⟩) * 2
-  let bv3 := bv ⟨3, by simp⟩ * 4 + (MOD - av ⟨3, by simp⟩) * 3
-  let a := a + av ⟨0, by simp⟩ + av ⟨1, by simp⟩ + av ⟨2, by simp⟩ + av ⟨3, by simp⟩
-  let b := b + bv0 + bv1 + bv2 + bv3
-  let (a, b) := remainder.foldl trailing_step (a, b)
-  (a % MOD, b % MOD)
+  let p := (chunks4 rem_chunk).foldl inner_step (av₀, bv₀)
+  let av_m := vec_mod p.1
+  let bv_m := vec_mod p.2
+  let b' := (b + rem_chunk.length * a) % MOD
+  let bv0 := bv_m ⟨0, by simp⟩ * 4
+  let bv1 := bv_m ⟨1, by simp⟩ * 4 + (MOD - av_m ⟨1, by simp⟩)
+  let bv2 := bv_m ⟨2, by simp⟩ * 4 + (MOD - av_m ⟨2, by simp⟩) * 2
+  let bv3 := bv_m ⟨3, by simp⟩ * 4 + (MOD - av_m ⟨3, by simp⟩) * 3
+  let a' := a + av_m ⟨0, by simp⟩ + av_m ⟨1, by simp⟩ + av_m ⟨2, by simp⟩ + av_m ⟨3, by simp⟩
+  let b'' := b' + bv0 + bv1 + bv2 + bv3
+  let q := remainder.foldl trailing_step (a', b'')
+  (q.1 % MOD, q.2 % MOD)
 
 /-- The pure model. Operates over byte values as `Nat`s, splitting the input
     once at the U8→Nat boundary so the model itself is monomorphic in `Nat`. -/
@@ -755,7 +758,24 @@ theorem compute_pure_tail_correct (a b : Nat) (rem trailing : List Nat)
     (ha : a < MOD) (hb : b < MOD) :
     compute_pure_tail a b rem trailing (fun _ => 0) (fun _ => 0) =
       adler32_run (a, b) (rem ++ trailing) := by
-  sorry
+  unfold compute_pure_tail
+  have h_chunks_len : ∀ c ∈ chunks4 rem, c.length = 4 := chunks4_len4 rem
+  have h_flat : (chunks4 rem).flatten = rem := chunks4_flatten _ h_div
+  have h_len_eq : (chunks4 rem).length * 4 = rem.length := by
+    have h := flatten_length_of_all_len4 (chunks4 rem) h_chunks_len
+    rw [h_flat] at h
+    omega
+  have key := inner_combine_trailing_from_zero a b (chunks4 rem) trailing h_chunks_len
+  simp only at key
+  rw [h_flat, h_len_eq] at key
+  unfold combine_b at key
+  have hspec := adler32_run_eq_imp_loop_mod_of_lt (a, b) (rem ++ trailing) ha hb
+  -- The compute_pure_tail term uses `match` syntax; the foldl-result projection is
+  -- equivalent. Reduce the match to projections via `dsimp only`.
+  dsimp only
+  ext
+  · rw [key.1, ← hspec.1]
+  · rw [key.2, ← hspec.2]
 
 /-- **Theorem 2 for short inputs** (no outer-loop iteration). When the byte
     list fits entirely in the rem_chunk pass, compute_pure agrees with
