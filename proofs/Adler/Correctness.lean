@@ -425,6 +425,24 @@ theorem adjustment_collapses_mod (b av1 av2 av3 sumBv w : Nat)
   -- Step 2: (x + 6·MOD) % MOD = x % MOD.
   rw [show (b + w + 6 * MOD) = (b + w) + 6 * MOD from by ring, Nat.add_mul_mod_self_right]
 
+/-- Closed form for the inner-loop output starting from zero accumulators.
+    Combines `inner_loop_lane_eq` with the `imp_loop` closed forms. -/
+theorem inner_loop_zero_init (chunks : List (List Nat)) (i : Fin 4) :
+    let (av, bv) := chunks.foldl inner_step ((fun _ => 0), (fun _ => 0))
+    av i = (lane chunks i).sum ∧ bv i = weighted_sum (lane chunks i) := by
+  have h := inner_loop_lane_eq (fun _ => 0) (fun _ => 0) chunks i
+  simp only at h
+  -- h : (av i, bv i) = imp_loop (0, 0) (lane chunks i)
+  have h_fst : (chunks.foldl inner_step ((fun _ => 0), (fun _ => 0))).1 i =
+               (imp_loop (0, 0) (lane chunks i)).1 := by
+    rw [Prod.ext_iff] at h; exact h.1
+  have h_snd : (chunks.foldl inner_step ((fun _ => 0), (fun _ => 0))).2 i =
+               (imp_loop (0, 0) (lane chunks i)).2 := by
+    rw [Prod.ext_iff] at h; exact h.2
+  refine ⟨?_, ?_⟩
+  · rw [h_fst, imp_loop_fst]; simp
+  · rw [h_snd, imp_loop_snd]; simp
+
 /-! ## Status
 
 What's done in this file:
