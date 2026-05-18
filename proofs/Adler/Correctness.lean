@@ -2699,15 +2699,11 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
               (self.b.val, (fun _ => 0), (fun _ => 0))).2 := by
     have h1 := b1_post11
     have h2 := b1_post12
-    -- toFin4 a_vec = (foldl outer_step ... (iter.chunks.map chunk_nat)).2.1
-    -- toFin4 b_vec = (foldl outer_step ... (iter.chunks.map chunk_nat)).2.2
-    -- Substitute via h_iter_align (iter.chunks.map chunk_nat = ...toChunks)
-    -- and h_chunked_eq (chunked_bytes.val.map ·.val = ...take.take)
-    -- and h_zero_vec for the initial state
     rw [h_zero_vec] at h1 h2
-    -- Now h1: toFin4 a_vec = (foldl ... ((self.b, 0, 0)) (iter.chunks.map chunk_nat)).2.1
-    -- We want: (toFin4 a_vec, toFin4 b_vec) = (foldl ... (...toChunks CHUNK_SIZE)).2
-    sorry
+    rw [h_iter_align, h_chunked_eq] at h1 h2
+    refine Prod.ext ?_ ?_
+    · exact h1
+    · exact h2
   sorry
 
 set_option maxHeartbeats 4000000 in
