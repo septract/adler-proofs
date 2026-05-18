@@ -2680,6 +2680,10 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
           (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4) % CHUNK_SIZE) := by
     rw [chunked_bytes_post4]
     simp [List.map_drop, List.map_take, h_raw_len]
+  -- U32X4.toFin4 of the zero vector is the all-zero Fin 4 → Nat function.
+  have h_zero_vec : U32X4.toFin4 (Array.repeat 4#usize 0#u32) = (fun _ => 0) := by
+    funext i
+    fin_cases i <;> (unfold U32X4.toFin4; simp [Array.repeat])
   sorry
 
 set_option maxHeartbeats 4000000 in
