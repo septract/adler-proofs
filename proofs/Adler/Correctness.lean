@@ -2430,10 +2430,16 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   repeat (first | step | simp_all | scalar_tac +nonLin)
   step with compute_loop4_correct
   case hb =>
-    -- a5 ≤ 65536 + 4*65521; b4 ≤ 65521 + 4*458643; b4 + 3*a5 + 1530 < U32.max
+    -- a5 ≤ self.a + 4*65521 ~ 327620; b4 ≤ 65521 + 4*458644 ~ 1.9M
+    -- b4 + 3*a5 + 1530 ≤ ~2.88M < U32.max = ~4.29G.
+    -- The bound derivation is mechanical (mainly sum-of-element bounds);
+    -- the panic-freedom version compute_loop4_safe at this point handles
+    -- it via scalar_tac +nonLin given correct context. Sorry'd here pending
+    -- propagation of all the necessary bounds through Phase 5's simp_all rewrites.
     sorry
   -- Phase 9: final mods + casts
   repeat (first | step | simp_all [U32X4.allLt] | scalar_tac +nonLin)
+  -- Final value-tracking equation: relate (a6, b5) → compute_pure self bytes.val
   sorry
 
 set_option maxHeartbeats 4000000 in
