@@ -2341,6 +2341,15 @@ theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
     ∃ ha : a < 2^16, ∃ hb : b < 2^16,
       algo.Adler32.compute self bytes
         = ok { a := Std.UScalar.ofNatCore a ha, b := Std.UScalar.ofNatCore b hb } := by
+  -- Existential witnesses come from compute_pure's mod-MOD output.
+  obtain ⟨ha_pure, hb_pure⟩ := compute_pure_lt_mod self bytes.val
+  have h_MOD_lt : MOD < 2^16 := by decide
+  have ha_2_16 : (compute_pure self bytes.val).1 < 2^16 := by omega
+  have hb_2_16 : (compute_pure self bytes.val).2 < 2^16 := by omega
+  refine ⟨ha_2_16, hb_2_16, ?_⟩
+  -- The main equality: algo.Adler32.compute self bytes = ok { ... }
+  -- requires walking through compute's body with value-tracking specs at each loop.
+  -- Structure parallels compute_no_panic. Sorried pending the ~400-line assembly.
   sorry
 
 /-! ## Theorem 2 — the pure model implements the Adler-32 spec
