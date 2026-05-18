@@ -1388,6 +1388,30 @@ theorem chunks_exact_chunks_nat (s : Slice Std.U8)
   rw [h_eq1, h_val]
   exact toChunksExact_4_eq_chunks4 s.val h_div
 
+/-- `toChunksExact n hn xs` equals `xs.toChunks n` (modulo `List.map`) when
+    `xs.length % n = 0`. Statement only — full proof requires generic versions
+    of `toChunks_chunks_len` and `toChunks_flatten_eq` (currently specialized
+    to `List Nat`). -/
+theorem toChunksExact_eq_toChunks (n : Nat) (hn : 0 < n) (xs : List Std.U8)
+    (h_div : xs.length % n = 0) :
+    (List.toChunksExact n hn xs).1.map (List.map (·.val)) =
+    (xs.map (·.val)).toChunks n := by
+  sorry
+
+/-- The chunks produced by `chunks_exact s CHUNK_SIZE` viewed via `chunk_nat`
+    equal `(s.val.map ·.val).toChunks CHUNK_SIZE` (when length divides). -/
+theorem chunks_exact_chunks_toChunks (s : Slice Std.U8)
+    (iter : core.slice.iter.ChunksExact Std.U8) (n : Std.Usize) (hn : 0 < n.val)
+    (heq : core.slice.Slice.chunks_exact s n = ok iter)
+    (h_div : s.val.length % n.val = 0) :
+    iter.chunks.map chunk_nat = (s.val.map (·.val)).toChunks n.val := by
+  have h_val := chunks_exact_iter_val s n hn iter heq
+  have h_eq1 : iter.chunks.map chunk_nat
+             = (iter.chunks.map (·.val)).map (List.map (·.val)) := by
+    rw [List.map_map]; rfl
+  rw [h_eq1, h_val]
+  exact toChunksExact_eq_toChunks n.val hn s.val h_div
+
 /-- WP-form spec for `chunks_exact s 4` with value tracking: when `s.val.length`
     divides 4, the resulting iter's chunks (viewed as `List (List Nat)`) equal
     `chunks4` of `s.val.map (·.val)`. Suitable for use with `step with`. -/
