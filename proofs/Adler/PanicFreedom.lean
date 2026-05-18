@@ -2,17 +2,138 @@ import Adler.Funs
 
 /-! # Panic-freedom of `Adler32::compute` on all valid input slices
 
-Main theorem `compute_no_panic` is fully proved against the Aeneas-extracted
-`algo.Adler32.compute` (no sorries). The proof composes per-loop specs:
+Main theorem: **`compute_no_panic`** — `algo.Adler32.compute` returns `ok _`
+for every `(self : Adler32, bytes : Slice U8)`. Zero `sorry`s, against the
+actual Aeneas-extracted Lean definition (`partial_fixpoint`, not abstracted).
 
-* `compute_loop0_safe` (outer chunk loop, calls `compute_loop0_loop0_safe`)
-* `compute_loop1_safe`, `compute_loop2_safe`, `compute_loop3_safe`,
-  `compute_loop4_safe` (the four trailing iterators)
+## What the underlying Rust algorithm does
 
-Each loop has an inductive `_safe_aux` form bounded by a numeric parameter,
-and a wrapper specializing the bound to the actual call site. Bound analysis
-is element-wise on `algo.U32X4`; the tight bound formula for `b_vec` uses the
-triangle-number identity `255·n·(n+1)/2`. -/
+```
+fn compute(self, bytes: &[u8]) -> Self {
+  let (a, b) = (self.a as u32, self.b as u32);                  -- a,b ≤ U16.max = 65535
+  let (full, rem) = bytes.split_at(bytes.len() - bytes.len()%4); -- |full| % 4 = 0
+  let (chunked, rem_chunk) =                                    -- chunked: CHUNK_SIZE × n
+    full.split_at(full.len() - full.len() % CHUNK_SIZE);        -- rem_chunk < CHUNK_SIZE
+  let a_vec = U32X4([0;4]); let b_vec = U32X4([0;4]);
+
+  for chunk in chunked.chunks_exact(CHUNK_SIZE) {            ── compute_loop0       (outer)
+    for sub in chunk.chunks_exact(4) {                       ── compute_loop0_loop0 (inner)
+      a_vec += U32X4::from(sub);
+      b_vec += a_vec;
+    }
+    b += CHUNK_SIZE * a;  a_vec %= MOD;  b_vec %= MOD;  b %= MOD;
+  }
+
+  for sub in rem_chunk.chunks_exact(4) {                     ── compute_loop1
+    a_vec += U32X4::from(sub);  b_vec += a_vec;
+  }
+  b += rem_chunk.len() * a;  a_vec %= MOD;  b_vec %= MOD;  b %= MOD;  b_vec *= 4;
+  /* hand-unrolled adjustments to b_vec[1..4] */
+
+  for av in a_vec.iter() { a += av; }                        ── compute_loop2
+  for bv in adjust(b_vec).iter() { b += bv; }                ── compute_loop3
+  for byte in rem.iter() { a += byte as u32; b += a; }       ── compute_loop4
+
+  a %= MOD; b %= MOD;  Self { a: a as u16, b: b as u16 }
+}
+```
+
+Constants: `MOD = 65521`, `CHUNK_SIZE = 5552 * 4 = 22208`. Both `a_vec`/`b_vec`
+are length-4 `U32` arrays maintained as parallel accumulators that fold back
+into `a`/`b` via `compute_loop2`/`compute_loop3`.
+
+## Proof structure
+
+```
+                     compute_no_panic              <-- main theorem
+                          │
+            ┌─────────────┼─────────────┬───────────┬─────────────┐
+            ▼             ▼             ▼           ▼             ▼
+   compute_loop0_safe  loop1_safe   loop2_safe  loop3_safe   loop4_safe
+            │             │             │           │             │
+            ▼             ▼             ▼           ▼             ▼
+        loop0_safe_aux  loop1_safe_aux  ...        ...         ...      <-- induction
+            │
+            ▼
+   compute_loop0_loop0_safe   (inner loop wrapper, structurally identical
+            │                  to compute_loop1_safe — see "Duplication" below)
+            ▼
+   compute_loop0_loop0_safe_aux
+
+   Element specs used at @[step] dispatch sites:
+     * U32X4_from_spec          — chunk of length 4 ⇒ result has elem i = chunk[i].val
+     * U32X4_add_assign_spec    — bound-respecting elementwise add
+     * U32X4_rem_assign_spec    — result has each elem < m  (for m > 0)
+     * U32X4_mul_assign_spec    — elementwise mul, bound-respecting
+     * chunks_exact_spec        — exposes chunk count, remainder length, AND
+                                  the invariant ∀ c ∈ iter.chunks, c.length = chunk_size
+```
+
+Each `_safe_aux` is induction on a `Nat` bound `n` ≥ `iter.chunks.length`. The
+zero case discharges the empty-iter base; the succ case unfolds one iteration,
+steps through the body, and recurses with `k`.
+
+## Bound analysis (the actual arithmetic)
+
+The non-trivial work is showing the `U32` additions don't overflow. After `n`
+iterations of the inner loop, each `a_vec[i]` has grown by at most `n·255`
+(sum of byte-sized increments), so the loop invariant is
+
+  `a_vec[i].val + (remaining)·255 ≤ U32.max`.
+
+For `b_vec[i]` we use the triangle-number identity: the `j`-th iteration adds
+some `a_vec_j[i] ≤ a_vec_0[i] + j·255`, so summing over `n` iterations,
+
+  `b_vec_n[i] ≤ b_vec_0[i] + n·a_vec_0[i] + 255·n·(n+1)/2`.
+
+The `succ` step of each aux uses the identity
+`255·(k+1)·(k+2)/2 = 255·k·(k+1)/2 + 255·(k+1)` to weaken
+`hbvec` at `k+1` into the form usable for the recursive call at `k`.
+
+Concrete worst-case bounds for the outer/inner combo:
+* `compute_loop0_loop0` (inner): `n = 5552`. `a_vec` reaches ≤ MOD + 5552·255
+  ≈ 1.5 M; `b_vec` reaches ≤ MOD + 5552·MOD + 255·5552·5553/2 ≈ 4.3 G.
+  The tight `b_vec` bound is `≤ U32.max = 4,294,967,295`.
+* `compute_loop1`: `n = 5551` (one fewer iteration possible after the outer
+  loop, because `rem_chunk.len() < CHUNK_SIZE` so `≤ 5551` sub-chunks of 4).
+* `compute_loop2/3/4`: each bounded by 4 iterations.
+
+## Why the inner/outer loop bodies are duplicated
+
+Aeneas emits `compute_loop1` and `compute_loop0_loop0` as **textually identical
+definitions** (modulo the recursive-call name). They are not provably equal in
+Lean without partial-fixpoint extensionality, so we have two parallel proofs
+(`compute_loop1_safe_aux` ↔ `compute_loop0_loop0_safe_aux`) with identical
+bodies. A unified abstraction would need an explicit "loop body" parameter and
+a stronger fixpoint principle; the duplication is the pragmatic choice.
+
+## Range-iterator literal addition (the `U32X4_add_assign_spec` quirk)
+
+`add_assign` iterates a `core.ops.range.Range` of `Usize`, which Aeneas
+extracts using `Step::forward_checked`. Stepping through it requires the
+equations `(k#usize + 1#usize : Result Std.Usize) = ok (k+1)#usize` for
+`k ∈ {0,1,2,3}`. These are *not* `rfl` because `UScalar.add` carries a bound
+proof obligation that doesn't compute. The fix: `cases System.Platform.numBits_eq`
+to split on 32- vs 64-bit `Usize` and discharge with `omega`/`simp_all`.
+
+## Auxiliary structure
+
+The bridge lemmas at the top (`allLt_to_iter_bound`, `combine_iter_bound`) feed
+the bound expectations of `compute_loop2_safe`/`compute_loop3_safe` after the
+hand-unrolled `b_vec` adjustments; they're called explicitly via `case hv0 =>`
+in `compute_no_panic`. The other element specs are `@[step]`-tagged so the
+Aeneas `step` tactic dispatches them automatically.
+
+The `chunks_exact_spec` carries three conjuncts: chunk count, remainder length,
+and the all-chunks-have-exact-length-chunk_size invariant. The third is what
+lets us discharge the `hcl_outer`/`hcl` preconditions of the loop wrappers
+automatically: `step` finds the conjunct in scope and routes it.
+
+`compute_loop0_loop0` and `compute_loop1` close their postcondition with
+`⦃ _ => True ⦄` because nothing downstream consumes their results' bounds
+*as bounds*; we only need panic-freedom. `compute_loop0_safe`, in contrast,
+preserves `a_vec, b_vec < MOD` and `b ≤ 65535` because the outer loop iterates
+and the next call site needs those invariants. -/
 
 namespace Adler
 
