@@ -2684,6 +2684,30 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   have h_zero_vec : U32X4.toFin4 (Array.repeat 4#usize 0#u32) = (fun _ => 0) := by
     funext i
     fin_cases i <;> (unfold U32X4.toFin4; simp [Array.repeat])
+  -- Align: (toFin4 a_vec, toFin4 b_vec) = outer-foldl's .2 part (using compute_pure's
+  -- representation of outer_chunks = chunked.toChunks CHUNK_SIZE).
+  have h_outer_av_bv :
+      (U32X4.toFin4 a_vec, U32X4.toFin4 b_vec) =
+        ((bytes.val.map (fun (b : Std.U8) => b.val)).take
+            ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+              (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4) |>.take
+            ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+              (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4 -
+            ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+              (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4) % CHUNK_SIZE) |>.toChunks
+              CHUNK_SIZE |>.foldl (outer_step self.a.val)
+              (self.b.val, (fun _ => 0), (fun _ => 0))).2 := by
+    have h1 := b1_post11
+    have h2 := b1_post12
+    -- toFin4 a_vec = (foldl outer_step ... (iter.chunks.map chunk_nat)).2.1
+    -- toFin4 b_vec = (foldl outer_step ... (iter.chunks.map chunk_nat)).2.2
+    -- Substitute via h_iter_align (iter.chunks.map chunk_nat = ...toChunks)
+    -- and h_chunked_eq (chunked_bytes.val.map ·.val = ...take.take)
+    -- and h_zero_vec for the initial state
+    rw [h_zero_vec] at h1 h2
+    -- Now h1: toFin4 a_vec = (foldl ... ((self.b, 0, 0)) (iter.chunks.map chunk_nat)).2.1
+    -- We want: (toFin4 a_vec, toFin4 b_vec) = (foldl ... (...toChunks CHUNK_SIZE)).2
+    sorry
   sorry
 
 set_option maxHeartbeats 4000000 in
