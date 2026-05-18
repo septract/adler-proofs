@@ -1388,15 +1388,267 @@ theorem chunks_exact_chunks_nat (s : Slice Std.U8)
   rw [h_eq1, h_val]
   exact toChunksExact_4_eq_chunks4 s.val h_div
 
-/-- `toChunksExact n hn xs` equals `xs.toChunks n` (modulo `List.map`) when
-    `xs.length % n = 0`. Sorry'd; needs generic toChunks_flatten_eq +
-    chunks-uniqueness argument (Theorem-2 helpers are specialized to List Nat,
-    and toChunks_flatten_eq is later in the file). -/
+/-- Invariant for `toChunks.go`: the result, when flattened, gives back
+    `acc.flatten ++ arr.toList ++ xs`. -/
+theorem toChunks_go_flatten (n : Nat) (xs : List Nat) (arr : Array Nat) (acc : Array (List Nat)) :
+    (List.toChunks.go n xs arr acc).flatten = acc.toList.flatten ++ arr.toList ++ xs := by
+  induction xs generalizing arr acc with
+  | nil =>
+    simp [List.toChunks.go]
+  | cons x xs ih =>
+    unfold List.toChunks.go
+    split
+    · -- arr.size = n case
+      rw [ih]
+      simp [Array.toList_push]
+    · -- arr.size ≠ n case
+      rw [ih]
+      simp [Array.toList_push]
+
+/-- `toChunks n` flattens back to the original (when n > 0). -/
+theorem toChunks_flatten_eq (n : Nat) (hn : 0 < n) (xs : List Nat) :
+    (xs.toChunks n).flatten = xs := by
+  match xs with
+  | [] => simp [List.toChunks]
+  | x :: xs' =>
+    match n, hn with
+    | 0, h => exact absurd h (by decide)
+    | k + 1, _ =>
+      simp [List.toChunks]
+      have := toChunks_go_flatten (k+1) xs' #[x] #[]
+      simpa using this
+
+/-- Invariant: every chunk produced by `toChunks.go n xs arr acc` has length `n`,
+    when (i) accumulator chunks already all have length `n`, (ii) `arr` is a partial
+    chunk (size in `[1,n]`), and (iii) the total bytes remaining (`arr.size + xs.length`)
+    is divisible by `n`. -/
+theorem toChunks_go_chunks_len (n : Nat) (hn : 0 < n) :
+    ∀ (xs : List Nat) (arr : Array Nat) (acc : Array (List Nat)),
+      arr.size ≤ n → 0 < arr.size →
+      (∀ c ∈ acc.toList, c.length = n) →
+      (arr.size + xs.length) % n = 0 →
+      ∀ c ∈ List.toChunks.go n xs arr acc, c.length = n := by
+  intro xs
+  induction xs with
+  | nil =>
+    intro arr acc h_le h_pos h_acc h_div c hc
+    unfold List.toChunks.go at hc
+    simp at hc
+    have h_mod : arr.size % n = 0 := by simpa using h_div
+    have h_size : arr.size = n := by
+      rcases Nat.lt_or_ge arr.size n with h | h
+      · rw [Nat.mod_eq_of_lt h] at h_mod; omega
+      · exact Nat.le_antisymm h_le h
+    rcases hc with hc | rfl
+    · exact h_acc c (by simpa using hc)
+    · rw [Array.length_toList, h_size]
+  | cons x xs' ih =>
+    intro arr acc h_le h_pos h_acc h_div
+    unfold List.toChunks.go
+    by_cases h_eq : arr.size = n
+    · -- the `acc₁.size == n` branch: start fresh chunk
+      rw [if_pos (by simp [h_eq])]
+      apply ih
+      · simp [Array.mkEmpty_eq]; omega
+      · simp [Array.mkEmpty_eq]
+      · intro c hc
+        rw [Array.toList_push, List.mem_append, List.mem_singleton] at hc
+        rcases hc with hc | rfl
+        · exact h_acc c hc
+        · rw [Array.length_toList]; exact h_eq
+      · simp only [Array.size_push, Array.mkEmpty_eq, Array.size_empty, Nat.zero_add]
+        have h_total : (arr.size + (x :: xs').length) % n = 0 := h_div
+        rw [h_eq, List.length_cons] at h_total
+        rw [Nat.add_mod_left] at h_total
+        rw [Nat.add_comm]
+        exact h_total
+    · -- the `acc₁.size ≠ n` branch: extend current chunk
+      rw [if_neg (by simp [h_eq])]
+      apply ih
+      · simp [Array.size_push]; omega
+      · simp [Array.size_push]
+      · exact h_acc
+      · simp only [Array.size_push]
+        have h_total : (arr.size + (x :: xs').length) % n = 0 := h_div
+        rw [List.length_cons] at h_total
+        have h_eq2 : arr.size + 1 + xs'.length = arr.size + (xs'.length + 1) := by ring
+        rw [h_eq2]; exact h_total
+
+/-- All chunks produced by `toChunks n xs` have length `n`, when `xs.length % n = 0`. -/
+theorem toChunks_chunks_len (n : Nat) (hn : 0 < n) (xs : List Nat)
+    (h_div : xs.length % n = 0) :
+    ∀ c ∈ xs.toChunks n, c.length = n := by
+  match xs with
+  | [] => intro c hc; simp [List.toChunks] at hc
+  | x :: xs' =>
+    intro c hc
+    match n, hn with
+    | 0, h => exact absurd h (by decide)
+    | k + 1, _ =>
+      simp [List.toChunks] at hc
+      apply toChunks_go_chunks_len (k+1) (by omega) xs' #[x] #[]
+      · simp
+      · simp
+      · simp
+      · simp only [Array.size_singleton]
+        have h_total : (x :: xs').length % (k+1) = 0 := h_div
+        rw [List.length_cons] at h_total
+        rw [Nat.add_comm]; exact h_total
+      · exact hc
+
+/-- For `toChunks n` of a length-divisible-by-`n` list, the chunks count is `length/n`. -/
+theorem toChunks_length_of_dvd (n : Nat) (hn : 0 < n) (xs : List Nat)
+    (h_div : xs.length % n = 0) :
+    (xs.toChunks n).length * n = xs.length := by
+  have h_flat : (xs.toChunks n).flatten = xs := toChunks_flatten_eq n hn xs
+  have h_len_eq : (xs.toChunks n).flatten.length = xs.length := by rw [h_flat]
+  rw [← h_len_eq]
+  set chunks := xs.toChunks n with chunks_eq
+  have h_all : ∀ c ∈ chunks, c.length = n := by
+    rw [chunks_eq]; exact toChunks_chunks_len n hn xs h_div
+  -- For a list of lists where each has length n, flatten.length = list.length * n.
+  clear_value chunks
+  clear chunks_eq h_flat h_len_eq h_div hn
+  induction chunks with
+  | nil => simp
+  | cons c rest ih =>
+    have hc : c.length = n := h_all c List.mem_cons_self
+    have hrest : ∀ c' ∈ rest, c'.length = n :=
+      fun c' hc' => h_all c' (List.mem_cons_of_mem _ hc')
+    simp only [List.flatten_cons, List.length_append, List.length_cons, hc]
+    have := ih hrest
+    linarith
+/-- `toChunksExact n hn xs` flatten+remainder gives back xs (generic). -/
+theorem toChunksExact_flatten_eq (n : Nat) (hn : 0 < n) (xs : List α) :
+    (List.toChunksExact n hn xs).1.flatten ++ (List.toChunksExact n hn xs).2 = xs := by
+  unfold List.toChunksExact
+  by_cases h : xs.length < n
+  · simp [h]
+  · simp [h]
+    have ih := toChunksExact_flatten_eq n hn (xs.drop n)
+    have h_eq : List.take n xs ++
+        ((List.toChunksExact n hn (List.drop n xs)).1.flatten ++
+         (List.toChunksExact n hn (List.drop n xs)).2) = xs := by
+      rw [ih, List.take_append_drop]
+    exact h_eq
+termination_by xs.length
+decreasing_by simp [List.length_drop]; omega
+
+/-- When `xs.length % n = 0`, `toChunksExact`'s remainder is empty. -/
+theorem toChunksExact_rem_empty (n : Nat) (hn : 0 < n) (xs : List α)
+    (h_div : xs.length % n = 0) :
+    (List.toChunksExact n hn xs).2 = [] := by
+  unfold List.toChunksExact
+  by_cases h : xs.length < n
+  · simp [h]
+    have h_lt : xs.length < n := h
+    have h_mod : xs.length % n = xs.length := Nat.mod_eq_of_lt h_lt
+    have h_zero : xs.length = 0 := by omega
+    exact List.length_eq_zero_iff.mp h_zero
+  · simp [h]
+    have h_le : n ≤ xs.length := Nat.not_lt.mp h
+    have h_drop_div : (xs.drop n).length % n = 0 := by
+      rw [List.length_drop]
+      have h_eq : xs.length = (xs.length - n) + n := by omega
+      rw [h_eq, Nat.add_mod_right] at h_div
+      exact h_div
+    exact toChunksExact_rem_empty n hn (xs.drop n) h_drop_div
+termination_by xs.length
+decreasing_by simp [List.length_drop]; omega
+
+/-- All chunks have length n (generic, for length-divisible-by-n input). -/
+theorem toChunksExact_chunks_len_full (n : Nat) (hn : 0 < n) (xs : List α)
+    (h_div : xs.length % n = 0) :
+    ∀ c ∈ (List.toChunksExact n hn xs).1, c.length = n := by
+  unfold List.toChunksExact
+  by_cases h : xs.length < n
+  · simp [h]
+  · simp only [h, ↓reduceDIte]
+    have h_le : n ≤ xs.length := Nat.not_lt.mp h
+    have h_take : (List.take n xs).length = n := by
+      rw [List.length_take]; omega
+    have h_drop_div : (xs.drop n).length % n = 0 := by
+      rw [List.length_drop]
+      have h_eq : xs.length = (xs.length - n) + n := by omega
+      rw [h_eq, Nat.add_mod_right] at h_div
+      exact h_div
+    intro c hc
+    simp at hc
+    rcases hc with rfl | hc
+    · exact h_take
+    · exact toChunksExact_chunks_len_full n hn (xs.drop n) h_drop_div c hc
+termination_by xs.length
+decreasing_by simp [List.length_drop]; omega
+
+/-- Chunks-uniqueness: two `List (List α)` with all-length-n chunks and same
+    flatten are equal (when n > 0). -/
+theorem chunks_uniq_by_flatten {α : Type} (n : Nat) (hn : 0 < n) :
+    ∀ (xs ys : List (List α)),
+      (∀ c ∈ xs, c.length = n) →
+      (∀ c ∈ ys, c.length = n) →
+      xs.flatten = ys.flatten →
+      xs = ys
+  | [], [], _, _, _ => rfl
+  | [], y :: ys, _, hys, h_flat => by
+    have hy : y.length = n := hys y List.mem_cons_self
+    simp [List.flatten_cons] at h_flat
+    have h_y_emp : y = [] := h_flat.1
+    rw [h_y_emp] at hy
+    simp at hy
+    omega
+  | x :: xs, [], hxs, _, h_flat => by
+    have hx : x.length = n := hxs x List.mem_cons_self
+    simp [List.flatten_cons] at h_flat
+    have h_x_emp : x = [] := h_flat.1
+    rw [h_x_emp] at hx
+    simp at hx
+    omega
+  | x :: xs, y :: ys, hxs, hys, h_flat => by
+    have hx : x.length = n := hxs x List.mem_cons_self
+    have hy : y.length = n := hys y List.mem_cons_self
+    have h_xs_rest : ∀ c ∈ xs, c.length = n :=
+      fun c hc => hxs c (List.mem_cons_of_mem _ hc)
+    have h_ys_rest : ∀ c ∈ ys, c.length = n :=
+      fun c hc => hys c (List.mem_cons_of_mem _ hc)
+    rw [List.flatten_cons, List.flatten_cons] at h_flat
+    have hxy_len : x.length = y.length := by rw [hx, hy]
+    have h_x_eq_y : x = y := List.append_inj_left h_flat hxy_len
+    have h_xs_flat : xs.flatten = ys.flatten :=
+      List.append_inj_right h_flat hxy_len
+    have ih := chunks_uniq_by_flatten n hn xs ys h_xs_rest h_ys_rest h_xs_flat
+    rw [h_x_eq_y, ih]
+
+/-- `toChunksExact n hn xs` equals `xs.toChunks n` (modulo `List.map (·.val)`) when
+    `xs.length % n = 0`. Sorry'd portion: bridge to `toChunks_chunks_len` and
+    `toChunks_flatten_eq` which are defined later. -/
 theorem toChunksExact_eq_toChunks (n : Nat) (hn : 0 < n) (xs : List Std.U8)
     (h_div : xs.length % n = 0) :
     (List.toChunksExact n hn xs).1.map (List.map (·.val)) =
     (xs.map (·.val)).toChunks n := by
-  sorry
+  -- The math: both have all length-n chunks and flatten to xs.map (·.val).
+  -- Apply chunks_uniq_by_flatten.
+  apply chunks_uniq_by_flatten n hn
+  · -- (toChunksExact n hn xs).1.map (List.map (·.val)) has all length-n chunks
+    intro c hc
+    rw [List.mem_map] at hc
+    obtain ⟨c', hc', hc_eq⟩ := hc
+    rw [← hc_eq, List.length_map]
+    exact toChunksExact_chunks_len_full n hn xs h_div c' hc'
+  · -- (xs.map (·.val)).toChunks n has all length-n chunks
+    have h_map_div : (xs.map (·.val)).length % n = 0 := by
+      rw [List.length_map]; exact h_div
+    exact toChunks_chunks_len n hn (xs.map (·.val)) h_map_div
+  · -- Flatten: both equal xs.map (·.val)
+    have h1 : (List.toChunksExact n hn xs).1.flatten = xs := by
+      have := toChunksExact_flatten_eq n hn xs
+      rw [toChunksExact_rem_empty n hn xs h_div] at this
+      simpa using this
+    have h_lhs : ((List.toChunksExact n hn xs).1.map (List.map (·.val))).flatten
+                 = xs.map (·.val) := by
+      rw [← List.map_flatten]
+      rw [h1]
+    rw [h_lhs]
+    exact (toChunks_flatten_eq n hn (xs.map (·.val))).symm
 
 /-- The chunks produced by `chunks_exact s CHUNK_SIZE` viewed via `chunk_nat`
     equal `(s.val.map ·.val).toChunks CHUNK_SIZE` (when length divides). -/
@@ -2127,136 +2379,6 @@ theorem flatMap_chunks4_eq_chunks4_flatten (chunks : List (List Nat))
       fun c' hc' => h c' (List.mem_cons_of_mem _ hc')
     rw [List.flatMap_cons, List.flatten_cons, chunks4_append c rest.flatten hc, ih hrest]
 
-/-- Invariant for `toChunks.go`: the result, when flattened, gives back
-    `acc.flatten ++ arr.toList ++ xs`. -/
-theorem toChunks_go_flatten (n : Nat) (xs : List Nat) (arr : Array Nat) (acc : Array (List Nat)) :
-    (List.toChunks.go n xs arr acc).flatten = acc.toList.flatten ++ arr.toList ++ xs := by
-  induction xs generalizing arr acc with
-  | nil =>
-    simp [List.toChunks.go]
-  | cons x xs ih =>
-    unfold List.toChunks.go
-    split
-    · -- arr.size = n case
-      rw [ih]
-      simp [Array.toList_push]
-    · -- arr.size ≠ n case
-      rw [ih]
-      simp [Array.toList_push]
-
-/-- `toChunks n` flattens back to the original (when n > 0). -/
-theorem toChunks_flatten_eq (n : Nat) (hn : 0 < n) (xs : List Nat) :
-    (xs.toChunks n).flatten = xs := by
-  match xs with
-  | [] => simp [List.toChunks]
-  | x :: xs' =>
-    match n, hn with
-    | 0, h => exact absurd h (by decide)
-    | k + 1, _ =>
-      simp [List.toChunks]
-      have := toChunks_go_flatten (k+1) xs' #[x] #[]
-      simpa using this
-
-/-- Invariant: every chunk produced by `toChunks.go n xs arr acc` has length `n`,
-    when (i) accumulator chunks already all have length `n`, (ii) `arr` is a partial
-    chunk (size in `[1,n]`), and (iii) the total bytes remaining (`arr.size + xs.length`)
-    is divisible by `n`. -/
-theorem toChunks_go_chunks_len (n : Nat) (hn : 0 < n) :
-    ∀ (xs : List Nat) (arr : Array Nat) (acc : Array (List Nat)),
-      arr.size ≤ n → 0 < arr.size →
-      (∀ c ∈ acc.toList, c.length = n) →
-      (arr.size + xs.length) % n = 0 →
-      ∀ c ∈ List.toChunks.go n xs arr acc, c.length = n := by
-  intro xs
-  induction xs with
-  | nil =>
-    intro arr acc h_le h_pos h_acc h_div c hc
-    unfold List.toChunks.go at hc
-    simp at hc
-    have h_mod : arr.size % n = 0 := by simpa using h_div
-    have h_size : arr.size = n := by
-      rcases Nat.lt_or_ge arr.size n with h | h
-      · rw [Nat.mod_eq_of_lt h] at h_mod; omega
-      · exact Nat.le_antisymm h_le h
-    rcases hc with hc | rfl
-    · exact h_acc c (by simpa using hc)
-    · rw [Array.length_toList, h_size]
-  | cons x xs' ih =>
-    intro arr acc h_le h_pos h_acc h_div
-    unfold List.toChunks.go
-    by_cases h_eq : arr.size = n
-    · -- the `acc₁.size == n` branch: start fresh chunk
-      rw [if_pos (by simp [h_eq])]
-      apply ih
-      · simp [Array.mkEmpty_eq]; omega
-      · simp [Array.mkEmpty_eq]
-      · intro c hc
-        rw [Array.toList_push, List.mem_append, List.mem_singleton] at hc
-        rcases hc with hc | rfl
-        · exact h_acc c hc
-        · rw [Array.length_toList]; exact h_eq
-      · simp only [Array.size_push, Array.mkEmpty_eq, Array.size_empty, Nat.zero_add]
-        have h_total : (arr.size + (x :: xs').length) % n = 0 := h_div
-        rw [h_eq, List.length_cons] at h_total
-        rw [Nat.add_mod_left] at h_total
-        rw [Nat.add_comm]
-        exact h_total
-    · -- the `acc₁.size ≠ n` branch: extend current chunk
-      rw [if_neg (by simp [h_eq])]
-      apply ih
-      · simp [Array.size_push]; omega
-      · simp [Array.size_push]
-      · exact h_acc
-      · simp only [Array.size_push]
-        have h_total : (arr.size + (x :: xs').length) % n = 0 := h_div
-        rw [List.length_cons] at h_total
-        have h_eq2 : arr.size + 1 + xs'.length = arr.size + (xs'.length + 1) := by ring
-        rw [h_eq2]; exact h_total
-
-/-- All chunks produced by `toChunks n xs` have length `n`, when `xs.length % n = 0`. -/
-theorem toChunks_chunks_len (n : Nat) (hn : 0 < n) (xs : List Nat)
-    (h_div : xs.length % n = 0) :
-    ∀ c ∈ xs.toChunks n, c.length = n := by
-  match xs with
-  | [] => intro c hc; simp [List.toChunks] at hc
-  | x :: xs' =>
-    intro c hc
-    match n, hn with
-    | 0, h => exact absurd h (by decide)
-    | k + 1, _ =>
-      simp [List.toChunks] at hc
-      apply toChunks_go_chunks_len (k+1) (by omega) xs' #[x] #[]
-      · simp
-      · simp
-      · simp
-      · simp only [Array.size_singleton]
-        have h_total : (x :: xs').length % (k+1) = 0 := h_div
-        rw [List.length_cons] at h_total
-        rw [Nat.add_comm]; exact h_total
-      · exact hc
-
-/-- For `toChunks n` of a length-divisible-by-`n` list, the chunks count is `length/n`. -/
-theorem toChunks_length_of_dvd (n : Nat) (hn : 0 < n) (xs : List Nat)
-    (h_div : xs.length % n = 0) :
-    (xs.toChunks n).length * n = xs.length := by
-  have h_flat : (xs.toChunks n).flatten = xs := toChunks_flatten_eq n hn xs
-  have h_len_eq : (xs.toChunks n).flatten.length = xs.length := by rw [h_flat]
-  rw [← h_len_eq]
-  set chunks := xs.toChunks n with chunks_eq
-  have h_all : ∀ c ∈ chunks, c.length = n := by
-    rw [chunks_eq]; exact toChunks_chunks_len n hn xs h_div
-  -- For a list of lists where each has length n, flatten.length = list.length * n.
-  clear_value chunks
-  clear chunks_eq h_flat h_len_eq h_div hn
-  induction chunks with
-  | nil => simp
-  | cons c rest ih =>
-    have hc : c.length = n := h_all c List.mem_cons_self
-    have hrest : ∀ c' ∈ rest, c'.length = n :=
-      fun c' hc' => h_all c' (List.mem_cons_of_mem _ hc')
-    simp only [List.flatten_cons, List.length_append, List.length_cons, hc]
-    have := ih hrest
-    linarith
 
 /-- **Theorem 2** in full generality. -/
 theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8)
