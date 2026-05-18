@@ -2562,28 +2562,79 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   simp only
   -- Establish bytes-level equalities
   have h_raw_len : (bytes.val.map (·.val)).length = bytes.val.length := by simp
-  -- The bytes carved up by Aeneas matches what compute_pure does:
-  --   bytes1.val.map ·.val = main_bytes (length main_len)
-  --   remainder.val.map ·.val = remainder_list (length bytes.length - main_len)
-  --   chunked_bytes.val.map ·.val = chunked
-  --   remainder_chunk.val.map ·.val = rem_chunk_list
   have h_bytes1_eq : bytes1.val.map (·.val) =
       (bytes.val.map (·.val)).take ((bytes.val.map (·.val)).length -
         (bytes.val.map (·.val)).length % 4) := by
-    rw [bytes1_post3, h_raw_len]
-    simp [List.map_take]
+    rw [bytes1_post3, h_raw_len]; simp [List.map_take]
   have h_remainder_eq : remainder.val.map (·.val) =
       (bytes.val.map (·.val)).drop ((bytes.val.map (·.val)).length -
         (bytes.val.map (·.val)).length % 4) := by
-    rw [bytes1_post4, h_raw_len]
-    simp [List.map_drop]
-  -- Use a6_post + List.drop_eq_self_of_zero / drop 0 = id
+    rw [bytes1_post4, h_raw_len]; simp [List.map_drop]
   have h_a6_b5_eq : (a6.val, b5.val) =
       List.foldl trailing_step (a5.val, b4.val) (remainder.val.map (·.val)) := by
-    have := a6_post
-    simp at this
-    exact this
-  -- The remaining work: show a5.val + b4.val match compute_pure_tail's a', b''.
+    have := a6_post; simp at this; exact this
+  -- Divisibility facts
+  have h_main_div : ((bytes.val.map (·.val)).length -
+      (bytes.val.map (·.val)).length % 4) % 4 = 0 := by
+    rw [h_raw_len]; omega
+  have h_chunked_div : (((bytes.val.map (·.val)).length -
+      (bytes.val.map (·.val)).length % 4) -
+      ((bytes.val.map (·.val)).length -
+        (bytes.val.map (·.val)).length % 4) % CHUNK_SIZE) % CHUNK_SIZE = 0 := by
+    have hcs : CHUNK_SIZE > 0 := by decide
+    have : ∀ x, x - x % CHUNK_SIZE = CHUNK_SIZE * (x / CHUNK_SIZE) := by
+      intro x; have := Nat.div_add_mod x CHUNK_SIZE; omega
+    rw [this]; exact Nat.mul_mod_right _ _
+  -- Length: bytes1.val.length = main_len (this is i3.val)
+  have h_bytes1_len : bytes1.val.length = (bytes.val.map (·.val)).length -
+      (bytes.val.map (·.val)).length % 4 := by
+    rw [bytes1_post3]; simp
+  -- chunked_bytes.val.length = chunked_len = main_len - main_len % CHUNK_SIZE
+  have h_chunked_bytes_len : chunked_bytes.val.length =
+      (bytes.val.map (·.val)).length - (bytes.val.map (·.val)).length % 4 -
+        ((bytes.val.map (·.val)).length - (bytes.val.map (·.val)).length % 4) % CHUNK_SIZE := by
+    rw [chunked_bytes_post3]; simp
+  -- chunked_bytes is divisible by CHUNK_SIZE
+  have h_chunked_bytes_div_cs : chunked_bytes.val.length % CHUNK_SIZE = 0 := by
+    rw [h_chunked_bytes_len]
+    have hcs : CHUNK_SIZE > 0 := by decide
+    have : ∀ x, x - x % CHUNK_SIZE = CHUNK_SIZE * (x / CHUNK_SIZE) := by
+      intro x; have := Nat.div_add_mod x CHUNK_SIZE; omega
+    rw [this]; exact Nat.mul_mod_right _ _
+  -- chunked_bytes is divisible by 4 (CHUNK_SIZE is)
+  have h_chunked_bytes_div_4 : chunked_bytes.val.length % 4 = 0 := by
+    have h_cs_4 : CHUNK_SIZE % 4 = 0 := by decide
+    rw [h_chunked_bytes_len]
+    have h_main_div' : ((bytes.val.map (·.val)).length -
+        (bytes.val.map (·.val)).length % 4) % 4 = 0 := h_main_div
+    -- (main_len - main_len % CHUNK_SIZE) % 4 = (main_len) % 4 - (main_len % CHUNK_SIZE) % 4 = 0
+    -- since main_len % 4 = 0 and (main_len % CHUNK_SIZE) % 4 = main_len % 4 = 0
+    have h_inner_mod_4 : ((bytes.val.map (·.val)).length -
+        (bytes.val.map (·.val)).length % 4) % CHUNK_SIZE % 4 = 0 := by
+      have := Nat.mod_mod_of_dvd ((bytes.val.map (·.val)).length -
+          (bytes.val.map (·.val)).length % 4) (show 4 ∣ CHUNK_SIZE by decide)
+      rw [this]; exact h_main_div'
+    omega
+  -- remainder_chunk.val.length = main_len - chunked_len = main_len % CHUNK_SIZE < CHUNK_SIZE
+  have h_remainder_chunk_div_4 : remainder_chunk.val.length % 4 = 0 := by
+    have h_rc_len : remainder_chunk.val.length =
+        bytes1.val.length - chunked_bytes.val.length := by
+      rw [chunked_bytes_post4]; simp
+      have := chunk_end_post2
+      rw [chunked_bytes_post3]; simp
+      have h_bytes1_len' := h_bytes1_len
+      have h_chunked_len' := h_chunked_bytes_len
+      omega
+    rw [h_rc_len]
+    have h_b1_mod : bytes1.val.length % 4 = 0 := by
+      rw [h_bytes1_len]; exact h_main_div
+    have h_cb_le : chunked_bytes.val.length ≤ bytes1.val.length := by
+      rw [h_chunked_bytes_len, h_bytes1_len]; omega
+    have : bytes1.val.length = (bytes1.val.length - chunked_bytes.val.length) +
+        chunked_bytes.val.length := by omega
+    have h_sub_mod : (bytes1.val.length - chunked_bytes.val.length + chunked_bytes.val.length) % 4 = 0 := by
+      rw [← this]; exact h_b1_mod
+    omega
   sorry
 
 set_option maxHeartbeats 4000000 in
