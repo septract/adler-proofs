@@ -2475,7 +2475,20 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   -- Phase 9: final mods + casts.
   step  -- i25 ← a6 % MOD
   step  -- i27 ← b5 % MOD
-  -- Goal: cast U16 i25 = (compute_pure self bytes.val).1 ∧ cast U16 i27 = ...
+  -- Goal: (cast U16 i25).val = (compute_pure self bytes.val).1 ∧ similar for b
+  -- First simplify the U16 casts: (cast U16 x).val = x.val when x.val < 2^16.
+  have h_i25_lt : i25.val < 2^16 := by
+    rw [i25_post]; have := Nat.mod_lt a6.val (by decide : 0 < (65521 : Nat)); omega
+  have h_i27_lt : i27.val < 2^16 := by
+    rw [i27_post]; have := Nat.mod_lt b5.val (by decide : 0 < (65521 : Nat)); omega
+  have h_cast_i25 : (Std.UScalar.cast UScalarTy.U16 i25).val = i25.val := by
+    rw [Std.UScalar.cast_val_mod_pow_of_inBounds_eq]
+    exact h_i25_lt
+  have h_cast_i27 : (Std.UScalar.cast UScalarTy.U16 i27).val = i27.val := by
+    rw [Std.UScalar.cast_val_mod_pow_of_inBounds_eq]
+    exact h_i27_lt
+  rw [h_cast_i25, h_cast_i27, i25_post, i27_post]
+  -- Now goal: (a6.val % MOD, b5.val % MOD) = compute_pure self bytes.val (as pair)
   -- Now we need to show:
   --   (a6.val % MOD, b5.val % MOD) = compute_pure self bytes.val
   -- where a6, b5 come from compute_loop4 on remainder, starting from (a5, b4).
