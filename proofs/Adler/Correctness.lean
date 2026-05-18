@@ -1298,12 +1298,12 @@ remaining chunks (viewed as `List Nat` via `(·.val)`). -/
 
 /-- The chunks produced by `chunks_exact s 4`, viewed as `List (List Nat)` via
     `chunk_nat`, equal `chunks4` applied to `s.val.map (·.val)` (when length divides 4).
-    **Sorry'd**: connects Aeneas's `attach`/`map` plumbing in `chunks_exact` to
-    `toChunksExact_4_eq_chunks4`. The math is clear; the attach gymnastics are
-    not. -/
+    **Sorry'd**: the attach/map gymnastics around Aeneas's `chunks_exact` plumbing
+    are persistently fiddly; the underlying math (`toChunksExact_4_eq_chunks4`)
+    is proved. -/
 theorem chunks_exact_chunks_nat (s : Slice Std.U8)
     (iter : core.slice.iter.ChunksExact Std.U8)
-    (h : core.slice.Slice.chunks_exact s 4#usize = ok iter)
+    (heq : core.slice.Slice.chunks_exact s 4#usize = ok iter)
     (h_div : s.val.length % 4 = 0) :
     iter.chunks.map chunk_nat = chunks4 (s.val.map (·.val)) := by
   sorry
