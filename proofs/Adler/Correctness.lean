@@ -275,7 +275,76 @@ theorem imp_loop_four (a b c0 c1 c2 c3 : Nat) :
        b + 4 * a + 4 * c0 + 3 * c1 + 2 * c2 + c3) := by
   simp [imp_loop, trailing_step]; ring
 
-/-! ## Theorem 1 — extraction faithfully tracks the pure model
+/-! ## Status
+
+What's done in this file:
+* All definitions (`adler32_step`, `adler32_run`, `adler32_spec`, `inner_step`,
+  `outer_step`, `trailing_step`, `compute_pure`, `imp_loop`, `lane`).
+* `adler32_run` ≡ `imp_loop` mod MOD (foundation of the modular arithmetic).
+* `adler32_run`'s result is always < MOD when init is reduced.
+* `imp_loop_append`, `imp_loop_fst`: structural facts.
+* `inner_loop_lane_eq`: the inner vector loop = 4 parallel scalar `imp_loop`s
+  (the **structural** half of the vector→scalar identity).
+* `imp_loop_four`: closed form `(a+∑, b+4a+(4,3,2,1)·c)` for one 4-byte chunk.
+
+What's left:
+
+For **Theorem 2** (`compute_pure_eq_spec`), the remaining pieces are:
+
+  (a) `imp_loop_snd`: closed form for the second component as a weighted sum.
+      Doable by induction with the right statement; just tedious.
+
+  (b) The **algebraic vector→scalar identity**:
+        4·∑_i bv_i − ∑_i i·av_i = ∑_k (4n−k)·byte[k]    (over Nat, no mods)
+      Sketch:
+        Given `chunks : List (List Nat)` with every chunk of length 4,
+        let `flat := chunks.flatten`, `n := chunks.length`. Then:
+        - `imp_loop_fst` + `inner_loop_lane_eq` gives `a` component agreement.
+        - For `b`, decompose the index `k` in the weighted sum as `k = 4j + i`,
+          rewrite the weighted sum as a nested sum over `(j, i)`, then group
+          by `i` to recognize each per-lane bv contribution.
+      Bookkeeping with `List.sum`, `Fin.sum_univ_four`, and basic ring.
+
+  (c) The **modular adjustment** `(MOD − a_vec[i]) · i ≡ −i · a_vec[i] (mod MOD)`:
+      The Rust code uses Nat subtraction `MOD − a_vec[i]` because `a_vec[i] ≤ MOD`
+      after the rem_assign. The proof: after the adjustment expression is added,
+      taking `% MOD` collapses the `MOD · i` terms.
+
+  (d) **Outer-loop induction**: each outer-loop iteration processes a full
+      CHUNK_SIZE chunk, then mods. By `adler32_run_eq_imp_loop_mod` we can
+      defer mods. Standard list-induction argument.
+
+  (e) **Assembly**: chain (b), (c), (d), the foundation lemmas, and the
+      structural decomposition of `compute_pure`. Roughly 100-200 lines of glue.
+
+Estimated remaining effort for theorem 2: ~500-800 lines of Lean.
+
+For **Theorem 1** (`compute_refines_compute_pure`), the work is:
+
+  (a) Add a "value-tracking" postcondition to each `compute_loopN_safe_aux`.
+      Currently they're `⦃ _ => True ⦄`; they need to expose the exact final
+      values of `(a_vec, b_vec)` (or `a`, `b`) in terms of the input chunks.
+
+  (b) For the `_aux`s, this means the induction's postcondition becomes an
+      equality with a `List.foldl` over the remaining chunks. The step-cases
+      we already proved go through with `omega` replaced by `ring`/`linarith`
+      on the closed-form sums.
+
+  (c) For the top-level `compute_no_panic`'s structure, each `step` and
+      `step with` invocation needs its postcondition tracked through; the
+      `simp_all`/`scalar_tac +nonLin` repeats need to become explicit equality
+      reasoning.
+
+  (d) Final unification with `compute_pure`'s structure: each Aeneas-extracted
+      block (cast, mul, add, rem_assign, …) corresponds to a specific operation
+      in `compute_pure`. Need lemmas: `U32X4.from`'s spec already gives this
+      for `inner_step`; `rem_assign`'s spec for `vec_mod`; etc.
+
+Estimated remaining effort for theorem 1: ~1000-1500 lines of Lean.
+
+## Theorem stubs (intentionally sorry'd) -/
+
+/-! ### Theorem 1 — extraction faithfully tracks the pure model
 
 The Aeneas-extracted `compute` returns `ok (a_final, b_final)` where the
 final `(a, b)` are exactly those produced by `compute_pure`. -/
