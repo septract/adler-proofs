@@ -1,5 +1,5 @@
 import Adler.Funs
-import Adler.PanicFreedom
+import Adler.BaseSpecs
 
 /-! # Correctness of `Adler32::compute` against the Adler-32 specification
 
@@ -1679,11 +1679,14 @@ theorem chunks_exact_chunks_nat_spec (s : Slice Std.U8) (h_div : s.val.length % 
   apply Aeneas.Std.WP.exists_imp_spec
   refine ⟨iter, h_eq, ?_, ?_, ?_, ?_⟩
   · exact chunks_exact_chunks_nat s iter h_eq h_div
-  · simpa using h_post.1
-  · have := h_post.2.1
-    simp at this
-    rw [this]; omega
-  · exact h_post.2.2
+  · -- iter.chunks.length = s.val.length / 4. From h_post.2.2.1
+    exact h_post.2.2.1
+  · -- iter.remainder.val.length = 0. From h_post.2.2.2.1 + h_div
+    have h_rem := h_post.2.2.2.1
+    have : (4#usize).val = 4 := by decide
+    rw [h_rem, this, h_div]
+  · -- ∀ c ∈ iter.chunks, c.val.length = 4. From h_post.2.2.2.2
+    exact h_post.2.2.2.2
 
 /-- WP-form spec for `chunks_exact s CHUNK_SIZE` with value tracking: when
     `s.val.length` divides CHUNK_SIZE, the resulting iter's chunks (viewed as
@@ -1700,10 +1703,10 @@ theorem chunks_exact_chunks_toChunks_spec (s : Slice Std.U8) (n : Std.Usize)
   apply Aeneas.Std.WP.exists_imp_spec
   refine ⟨iter, h_eq, ?_, ?_, ?_, ?_⟩
   · exact chunks_exact_chunks_toChunks s iter n hn h_eq h_div
-  · exact h_post.1
-  · have := h_post.2.1
+  · exact h_post.2.2.1
+  · have := h_post.2.2.2.1
     rw [this]; omega
-  · exact h_post.2.2
+  · exact h_post.2.2.2.2
 
 /-- For a length-4 chunk, `inner_step` reads exactly `(sub[0], sub[1], sub[2], sub[3])`. -/
 private theorem inner_step_unfold_len4 (av bv : Fin 4 → Nat) (sub : List Nat)
