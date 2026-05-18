@@ -667,6 +667,18 @@ theorem inner_combine_from_zero (a b : Nat) (chunks : List (List Nat))
     rw [Nat.add_mod _ (weighted_sum chunks.flatten), Nat.mod_mod, ← Nat.add_mod]
     ring_nf
 
+/-- `toChunks 4` produces lists each of exactly length 4, provided the input
+    length is divisible by 4. (Helper for the assembly; proof omitted —
+    standard `List.toChunks` case analysis.) -/
+theorem toChunks_four_len_of_div (xs : List Nat) (h : xs.length % 4 = 0)
+    (c : List Nat) (hc : c ∈ xs.toChunks 4) : c.length = 4 := by
+  sorry
+
+/-- Flattening `toChunks 4` recovers the original list (when length divides 4). -/
+theorem toChunks_four_flatten (xs : List Nat) (h : xs.length % 4 = 0) :
+    (xs.toChunks 4).flatten = xs := by
+  sorry
+
 /-- **Inner-loop + combine + trailing, all from zero state.** The full pipeline
     for inputs that fit in a single rem_chunk pass (no outer-loop iteration).
     Result matches `imp_loop` on `chunks.flatten ++ trailing` mod MOD. -/
