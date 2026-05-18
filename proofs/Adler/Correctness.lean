@@ -2343,8 +2343,36 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
       r.b.val = (compute_pure self bytes.val).2 ⦄ := by
   unfold algo.Adler32.compute
   simp [lift, algo.Adler32.compute.MOD, algo.Adler32.compute.CHUNK_SIZE]
-  -- Phase 1: prep arithmetic (i2, i3, splits, i6, i7, chunk_end)
+  -- Phase 1: prep arithmetic (i2, i3, splits, i6, i7, chunk_end, chunks_exact)
   repeat (first | step | simp_all | scalar_tac +nonLin)
+  -- Phase 2: compute_loop0 with value tracking
+  step with compute_loop0_correct
+  case havec => exact U32X4.allLt_repeat_zero _ (by decide)
+  case hbvec => exact U32X4.allLt_repeat_zero _ (by decide)
+  -- Phase 3: chunks_exact for remainder_chunk + Phase 4: compute_loop1
+  repeat (first | step | simp_all | scalar_tac +nonLin)
+  -- Pre-establish remainder_chunk bound (needed for compute_loop1 + mul overflow)
+  have h_rc_lt : remainder_chunk.val.length < 22208 := by simp_all; scalar_tac
+  have h_cast_rc : (UScalar.cast UScalarTy.U32 remainder_chunk.len).val < 22208 := by
+    rw [UScalar.cast_val_mod_pow_of_inBounds_eq]
+    · exact h_rc_lt
+    · simp [UScalarTy.numBits]; omega
+  step with compute_loop1_correct
+  case hlen => simp_all; scalar_tac +nonLin
+  case havec =>
+    have hlen_av : a_vec.val.length = 4 := a_vec.property
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · rw [getElem!_pos a_vec.val 0 (by omega)]; exact b1_post2
+    · rw [getElem!_pos a_vec.val 1 (by omega)]; exact b1_post3
+    · rw [getElem!_pos a_vec.val 2 (by omega)]; exact b1_post4
+    · rw [getElem!_pos a_vec.val 3 (by omega)]; exact b1_post5
+  case hbvec =>
+    have hlen_bv : b_vec.val.length = 4 := b_vec.property
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · rw [getElem!_pos b_vec.val 0 (by omega)]; exact b1_post6
+    · rw [getElem!_pos b_vec.val 1 (by omega)]; exact b1_post7
+    · rw [getElem!_pos b_vec.val 2 (by omega)]; exact b1_post8
+    · rw [getElem!_pos b_vec.val 3 (by omega)]; exact b1_post9
   sorry
 
 set_option maxHeartbeats 4000000 in
