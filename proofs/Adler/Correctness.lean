@@ -824,6 +824,39 @@ theorem compute_pure_eq_spec_short (self : Adler32) (bytes : List Std.U8)
   rw [h_concat]
   rfl
 
+/-! ### Outer-loop invariant: collapse all the intermediate mods
+
+Each outer iteration runs the inner_step foldl over its CHUNK_SIZE chunk
+(continuing from the previous modded `av`, `bv`), then adds `CHUNK_SIZE * a`
+to `b`, then mods all three. The claim: modulo MOD, the cumulative result
+equals running inner_step from zero over *all* the sub-chunks at once. -/
+
+/-- `inner_step` foldl mod-MOD invariance: if start states agree mod MOD
+    componentwise, so do the foldl results. -/
+theorem inner_step_foldl_mod_eq (av av' bv bv' : Fin 4 → Nat)
+    (chunks : List (List Nat))
+    (h_av : ∀ i, av i % MOD = av' i % MOD)
+    (h_bv : ∀ i, bv i % MOD = bv' i % MOD) :
+    let (a1, b1) := chunks.foldl inner_step (av, bv)
+    let (a2, b2) := chunks.foldl inner_step (av', bv')
+    (∀ i, a1 i % MOD = a2 i % MOD) ∧ (∀ i, b1 i % MOD = b2 i % MOD) := by
+  induction chunks generalizing av av' bv bv' with
+  | nil => exact ⟨h_av, h_bv⟩
+  | cons c rest ih =>
+    simp only [List.foldl]
+    apply ih
+    · -- new av agrees mod MOD: (av i + chunk[i]) ≡ (av' i + chunk[i]) (mod MOD)
+      intro i
+      have ha : av i ≡ av' i [MOD MOD] := h_av i
+      exact (ha.add (Nat.ModEq.refl ((c[i.val]?).getD 0)) :
+              av i + _ ≡ av' i + _ [MOD MOD])
+    · -- new bv agrees mod MOD.
+      intro i
+      have ha : av i ≡ av' i [MOD MOD] := h_av i
+      have hb : bv i ≡ bv' i [MOD MOD] := h_bv i
+      exact (hb.add (ha.add (Nat.ModEq.refl ((c[i.val]?).getD 0))) :
+              bv i + (av i + _) ≡ bv' i + (av' i + _) [MOD MOD])
+
 /-! ### Sanity check: empty-bytes case
 
 Demonstrates the framework end-to-end on the simplest possible input. The
