@@ -383,49 +383,87 @@ theorem flat_weighted_sum_eq_lanes (chunks : List (List Nat))
     -- with ih' as the key linear relation tying the lane weighted_sums to the rest.
     nlinarith [ih', Nat.zero_le c0, Nat.zero_le c1, Nat.zero_le c2, Nat.zero_le c3]
 
+/-! ### Modular adjustment
+
+`compute_pure`'s combination step adds, to `b`:
+  `4·bv[0] + (4·bv[1] + (MOD − av[1])) + (4·bv[2] + (MOD − av[2])·2)
+            + (4·bv[3] + (MOD − av[3])·3)`
+
+Using the vector identity, this collapses (after `% MOD`) to just the `weighted_sum`
+contribution from the bytes that produced `av, bv`. The `6·MOD` term that arises
+from the three `(MOD − av[i])` factors vanishes under mod. -/
+
+/-- The combination step's effect on `b`, modulo MOD, is exactly `weighted_sum`
+    of the bytes that produced the vector accumulators. The vector identity does
+    all the algebraic work; this lemma is just Nat-mod bookkeeping. -/
+theorem adjustment_collapses_mod (b av1 av2 av3 sumBv w : Nat)
+    (h1 : av1 ≤ MOD) (h2 : av2 ≤ MOD) (h3 : av3 ≤ MOD)
+    (h_id : 4 * sumBv = w + 1 * av1 + 2 * av2 + 3 * av3) :
+    (b + (4 * sumBv + ((MOD - av1) + ((MOD - av2) * 2 + (MOD - av3) * 3)))) % MOD
+    = (b + w) % MOD := by
+  -- Step 1: show the LHS expression equals `b + w + 6·MOD` as a Nat equation.
+  have e1 : MOD - av1 = MOD - av1 := rfl
+  -- (MOD - av_i) * i + i * av_i = MOD * i  [since av_i ≤ MOD]
+  have eq1 : MOD - av1 + av1 = MOD := Nat.sub_add_cancel h1
+  have eq2 : MOD - av2 + av2 = MOD := Nat.sub_add_cancel h2
+  have eq3 : MOD - av3 + av3 = MOD := Nat.sub_add_cancel h3
+  have nat_eq : b + (4 * sumBv + ((MOD - av1) + ((MOD - av2) * 2 + (MOD - av3) * 3))) =
+                b + w + 6 * MOD := by
+    have step : (MOD - av1) + ((MOD - av2) * 2 + (MOD - av3) * 3) + (av1 + 2 * av2 + 3 * av3) =
+                6 * MOD := by
+      have h2' : (MOD - av2) * 2 + 2 * av2 = 2 * MOD := by
+        have : (MOD - av2) * 2 + av2 * 2 = MOD * 2 := by
+          rw [← Nat.add_mul]; rw [eq2]
+        linarith
+      have h3' : (MOD - av3) * 3 + 3 * av3 = 3 * MOD := by
+        have : (MOD - av3) * 3 + av3 * 3 = MOD * 3 := by
+          rw [← Nat.add_mul]; rw [eq3]
+        linarith
+      linarith
+    linarith [h_id]
+  rw [nat_eq]
+  -- Step 2: (x + 6·MOD) % MOD = x % MOD.
+  rw [show (b + w + 6 * MOD) = (b + w) + 6 * MOD from by ring, Nat.add_mul_mod_self_right]
+
 /-! ## Status
 
 What's done in this file:
 * All definitions (`adler32_step`, `adler32_run`, `adler32_spec`, `inner_step`,
-  `outer_step`, `trailing_step`, `compute_pure`, `imp_loop`, `lane`).
+  `outer_step`, `trailing_step`, `compute_pure`, `imp_loop`, `lane`,
+  `weighted_sum`).
 * `adler32_run` ≡ `imp_loop` mod MOD (foundation of the modular arithmetic).
 * `adler32_run`'s result is always < MOD when init is reduced.
-* `imp_loop_append`, `imp_loop_fst`: structural facts.
-* `inner_loop_lane_eq`: the inner vector loop = 4 parallel scalar `imp_loop`s
-  (the **structural** half of the vector→scalar identity).
+* `imp_loop_append`, `imp_loop_fst`, `imp_loop_snd`: structural / closed-form facts.
+* `inner_loop_lane_eq`: the inner vector loop = 4 parallel scalar `imp_loop`s.
 * `imp_loop_four`: closed form `(a+∑, b+4a+(4,3,2,1)·c)` for one 4-byte chunk.
+* `weighted_sum_append`, `weighted_sum_quad`: structural.
+* `flatten_length_of_all_len4`, `lane_length`: lane / flatten bookkeeping.
+* **`flat_weighted_sum_eq_lanes`** — the vector→scalar identity (heart of the proof):
+    `weighted_sum(flat) + 1·av[1] + 2·av[2] + 3·av[3] = 4·Σ bv[i]`.
+* **`adjustment_collapses_mod`** — modular bookkeeping for compute_pure's
+  combination step: `(b + 4·sumBv + (MOD−av[1]) + 2(MOD−av[2]) + 3(MOD−av[3])) % MOD
+  = (b + weighted_sum_flat) % MOD`.
 
-What's left:
-
-For **Theorem 2** (`compute_pure_eq_spec`), the remaining pieces are:
-
-  (a) `imp_loop_snd`: closed form for the second component as a weighted sum.
-      Doable by induction with the right statement; just tedious.
-
-  (b) The **algebraic vector→scalar identity**:
-        4·∑_i bv_i − ∑_i i·av_i = ∑_k (4n−k)·byte[k]    (over Nat, no mods)
-      Sketch:
-        Given `chunks : List (List Nat)` with every chunk of length 4,
-        let `flat := chunks.flatten`, `n := chunks.length`. Then:
-        - `imp_loop_fst` + `inner_loop_lane_eq` gives `a` component agreement.
-        - For `b`, decompose the index `k` in the weighted sum as `k = 4j + i`,
-          rewrite the weighted sum as a nested sum over `(j, i)`, then group
-          by `i` to recognize each per-lane bv contribution.
-      Bookkeeping with `List.sum`, `Fin.sum_univ_four`, and basic ring.
-
-  (c) The **modular adjustment** `(MOD − a_vec[i]) · i ≡ −i · a_vec[i] (mod MOD)`:
-      The Rust code uses Nat subtraction `MOD − a_vec[i]` because `a_vec[i] ≤ MOD`
-      after the rem_assign. The proof: after the adjustment expression is added,
-      taking `% MOD` collapses the `MOD · i` terms.
+What's left for **Theorem 2** (`compute_pure_eq_spec`):
 
   (d) **Outer-loop induction**: each outer-loop iteration processes a full
       CHUNK_SIZE chunk, then mods. By `adler32_run_eq_imp_loop_mod` we can
       defer mods. Standard list-induction argument.
 
-  (e) **Assembly**: chain (b), (c), (d), the foundation lemmas, and the
-      structural decomposition of `compute_pure`. Roughly 100-200 lines of glue.
+  (e) **Assembly**: chain the vector identity, the adjustment lemma, the
+      outer-loop induction, and the foundation lemmas. The chain is:
+        compute_pure  =                                              (definitionally)
+        outer_loop ; inner_loop ; combination ; trailing
+                      =  (by inner_loop_lane_eq) per-lane imp_loops  (structural)
+                      =  (by closed forms) imp_loop on flat bytes    (algebraic)
+                      =  (by foundation lemma) adler32_run mod MOD   (mod-arithmetic)
 
-Estimated remaining effort for theorem 2: ~500-800 lines of Lean.
+      Remaining glue is essentially: extract the av, bv that come out of
+      compute_pure's `foldl` chain; show they satisfy the vector identity;
+      apply `adjustment_collapses_mod`; bundle into the final mod equality.
+
+Estimated remaining effort for theorem 2: ~300-500 lines (down from 500-800
+since the two algebraic cores are now proved).
 
 For **Theorem 1** (`compute_refines_compute_pure`), the work is:
 
