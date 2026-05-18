@@ -797,7 +797,32 @@ theorem compute_pure_eq_spec_short (self : Adler32) (bytes : List Std.U8)
     (ha : self.a.val < MOD) (hb : self.b.val < MOD)
     (h_short : bytes.length < CHUNK_SIZE) :
     compute_pure self bytes = adler32_spec self bytes := by
-  sorry
+  unfold compute_pure
+  set raw : List Nat := bytes.map (·.val)
+  have h_raw_len : raw.length = bytes.length := by simp [raw]
+  -- main_len < CHUNK_SIZE, so chunked_len = 0 and chunked = [].
+  have h_main_lt : raw.length - raw.length % 4 < CHUNK_SIZE := by
+    rw [h_raw_len]; omega
+  have h_chunked_zero : (raw.length - raw.length % 4) % CHUNK_SIZE =
+                       raw.length - raw.length % 4 :=
+    Nat.mod_eq_of_lt h_main_lt
+  -- Reduce the outer-loop foldl on [] to identity.
+  simp only [h_chunked_zero, Nat.sub_self, List.take_zero, List.drop_zero,
+             List.toChunks, List.foldl_nil]
+  -- Goal is now `compute_pure_tail (self.a.val) (self.b.val) main_bytes remainder 0 0 = adler32_spec self bytes`.
+  -- main_bytes.length % 4 = 0 by construction.
+  have h_div : (raw.take (raw.length - raw.length % 4)).length % 4 = 0 := by
+    rw [List.length_take]; omega
+  -- main_bytes ++ remainder = raw (List.take_append_drop).
+  have h_concat : raw.take (raw.length - raw.length % 4) ++
+                  raw.drop (raw.length - raw.length % 4) = raw :=
+    List.take_append_drop _ _
+  -- Apply compute_pure_tail_correct.
+  rw [compute_pure_tail_correct self.a.val self.b.val
+       (raw.take (raw.length - raw.length % 4))
+       (raw.drop (raw.length - raw.length % 4)) h_div ha hb]
+  rw [h_concat]
+  rfl
 
 /-! ### Sanity check: empty-bytes case
 
