@@ -2,8 +2,17 @@ import Adler.Funs
 
 /-! # Panic-freedom of `Adler32::compute` on all valid input slices
 
-Subsidiary lemmas (`compute_loopN_safe`, helper specs) are `sorry`'d.
-Main theorem `compute_no_panic` composes them without inline sorries. -/
+Main theorem `compute_no_panic` is fully proved against the Aeneas-extracted
+`algo.Adler32.compute` (no sorries). The proof composes per-loop specs:
+
+* `compute_loop0_safe` (outer chunk loop, calls `compute_loop0_loop0_safe`)
+* `compute_loop1_safe`, `compute_loop2_safe`, `compute_loop3_safe`,
+  `compute_loop4_safe` (the four trailing iterators)
+
+Each loop has an inductive `_safe_aux` form bounded by a numeric parameter,
+and a wrapper specializing the bound to the actual call site. Bound analysis
+is element-wise on `algo.U32X4`; the tight bound formula for `b_vec` uses the
+triangle-number identity `255·n·(n+1)/2`. -/
 
 namespace Adler
 
@@ -24,7 +33,7 @@ theorem U32X4.allLt_repeat_zero (n : Nat) (hn : 0 < n) :
     U32X4.allLt (Array.repeat 4#usize 0#u32) n := by
   simp [U32X4.allLt, Array.repeat]; omega
 
-/-! ## Bridge helpers (sorry'd) — bridge per-index bounds to `Array.to_slice` element bounds. -/
+/-! ## Bridge helpers — bridge per-index bounds to `Array.to_slice` element bounds. -/
 
 theorem allLt_to_iter_bound (v : algo.U32X4) (b : Nat)
     (h0 : (v.val[0]).val < b) (h1 : (v.val[1]).val < b)
@@ -62,7 +71,7 @@ theorem combine_iter_bound
   · omega
   · omega
 
-/-! ## Helper specs (general-purpose, sorry'd) -/
+/-! ## Helper specs (general-purpose) -/
 
 /-- `Slice.iter s` produces `⟨s, 0⟩`. -/
 @[step]
@@ -322,7 +331,7 @@ theorem U32X4_from_spec (bytes : Slice Std.U8) (hlen : bytes.val.length = 4) :
   exact ⟨u32_of_u8_setWidth_val _, u32_of_u8_setWidth_val _,
          u32_of_u8_setWidth_val _, u32_of_u8_setWidth_val _⟩
 
-/-! ## compute_loop_N specs (sorry'd) — postconditions designed for chaining. -/
+/-! ## compute_loop_N specs — postconditions designed for chaining. -/
 
 /-- Auxiliary for compute_loop4_safe: induction on bound `n`. -/
 private theorem compute_loop4_safe_aux (n : Nat) (iter : core.slice.iter.Iter Std.U8)
@@ -656,8 +665,151 @@ theorem compute_loop1_safe (iter : core.slice.iter.ChunksExact Std.U8)
     have hconst : 255 * 5551 * (5551 + 1) / 2 = 3929441880 := by decide
     omega
 
-theorem compute_loop0_safe (i : Std.Usize) (iter : core.slice.iter.ChunksExact Std.U8)
-    (a b : Std.U32) (a_vec b_vec : algo.U32X4)
+/-- Inductive aux for `compute_loop0_loop0`. Structurally identical to
+    `compute_loop1_safe_aux` (the two Aeneas-generated functions are textually
+    identical, differing only in the recursive-call name). -/
+private theorem compute_loop0_loop0_safe_aux (n : Nat)
+    (iter : core.slice.iter.ChunksExact Std.U8) (a_vec b_vec : algo.U32X4)
+    (hrem : iter.chunks.length ≤ n)
+    (hcl : ∀ c ∈ iter.chunks, c.val.length = 4)
+    (havec : ∀ i, i < 4 → (a_vec.val[i]!).val + n * 255 ≤ Std.U32.max)
+    (hbvec : ∀ i, i < 4 →
+      (b_vec.val[i]!).val + n * (a_vec.val[i]!).val + 255 * n * (n + 1) / 2 ≤ Std.U32.max) :
+    compute_loop0_loop0 iter a_vec b_vec ⦃ _ => True ⦄ := by
+  induction n generalizing iter a_vec b_vec with
+  | zero =>
+    have hempty : iter.chunks = [] := List.length_eq_zero_iff.mp (by omega)
+    unfold algo.Adler32.compute_loop0_loop0
+    simp [core.slice.iter.IteratorChunksExact.next, hempty, WP.spec_ok]
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop0_loop0
+    simp [core.slice.iter.IteratorChunksExact.next]
+    by_cases hempty : iter.chunks = []
+    · rw [hempty]; simp [WP.spec_ok]
+    · obtain ⟨chunk, chunks, hchunks⟩ : ∃ chunk chunks, iter.chunks = chunk :: chunks := by
+        cases h_eq : iter.chunks
+        · exact absurd h_eq hempty
+        · exact ⟨_, _, rfl⟩
+      have hchunk_len : chunk.val.length = 4 := hcl chunk (by rw [hchunks]; exact List.mem_cons_self)
+      have hchunks_len : ∀ c ∈ chunks, c.val.length = 4 := by
+        intro c hc; exact hcl c (by rw [hchunks]; exact List.mem_cons_of_mem _ hc)
+      rw [hchunks]; simp
+      have htri : 255 * (k+1) * (k+1+1) / 2 = 255 * k * (k+1) / 2 + 255 * (k+1) := by
+        have h1 : 255 * (k+1) * (k+1+1) = 255 * k * (k+1) + 255 * (k+1) * 2 := by ring
+        rw [h1, Nat.add_mul_div_right _ _ (by omega : 0 < 2)]
+      have h_chunk_bnd : ∀ (j : Nat), (chunk.val[j]!).val < 256 := fun j => by
+        have h := (chunk.val[j]!).hBounds
+        show (chunk.val[j]!).val < 2 ^ UScalarTy.U8.numBits
+        exact h
+      have h255_0 := h_chunk_bnd 0
+      have h255_1 := h_chunk_bnd 1
+      have h255_2 := h_chunk_bnd 2
+      have h255_3 := h_chunk_bnd 3
+      step
+      step
+      step
+      apply ih
+      · have : (chunk :: chunks).length ≤ k + 1 := hchunks.symm ▸ hrem
+        simp at this; omega
+      · exact hchunks_len
+      · intro i hi
+        match i, hi with
+        | 0, _ =>
+          have ha := havec 0 (by omega); rw [a_vec1_post1, val_post1]; omega
+        | 1, _ =>
+          have ha := havec 1 (by omega); rw [a_vec1_post2, val_post2]; omega
+        | 2, _ =>
+          have ha := havec 2 (by omega); rw [a_vec1_post3, val_post3]; omega
+        | 3, _ =>
+          have ha := havec 3 (by omega); rw [a_vec1_post4, val_post4]; omega
+      · intro i hi
+        match i, hi with
+        | 0, _ =>
+          have hb := hbvec 0 (by omega); rw [htri] at hb
+          rw [b_vec1_post1, a_vec1_post1, val_post1]
+          have hk : (k + 1) * (chunk.val[0]!).val ≤ (k + 1) * 255 :=
+            Nat.mul_le_mul_left _ (by omega)
+          have hr : (b_vec.val[0]!).val + ((a_vec.val[0]!).val + (chunk.val[0]!).val) +
+                    k * ((a_vec.val[0]!).val + (chunk.val[0]!).val) + 255 * k * (k+1) / 2 =
+                    (b_vec.val[0]!).val + (k+1) * (a_vec.val[0]!).val +
+                    (k+1) * (chunk.val[0]!).val + 255 * k * (k+1) / 2 := by ring
+          rw [hr]; omega
+        | 1, _ =>
+          have hb := hbvec 1 (by omega); rw [htri] at hb
+          rw [b_vec1_post2, a_vec1_post2, val_post2]
+          have hk : (k + 1) * (chunk.val[1]!).val ≤ (k + 1) * 255 :=
+            Nat.mul_le_mul_left _ (by omega)
+          have hr : (b_vec.val[1]!).val + ((a_vec.val[1]!).val + (chunk.val[1]!).val) +
+                    k * ((a_vec.val[1]!).val + (chunk.val[1]!).val) + 255 * k * (k+1) / 2 =
+                    (b_vec.val[1]!).val + (k+1) * (a_vec.val[1]!).val +
+                    (k+1) * (chunk.val[1]!).val + 255 * k * (k+1) / 2 := by ring
+          rw [hr]; omega
+        | 2, _ =>
+          have hb := hbvec 2 (by omega); rw [htri] at hb
+          rw [b_vec1_post3, a_vec1_post3, val_post3]
+          have hk : (k + 1) * (chunk.val[2]!).val ≤ (k + 1) * 255 :=
+            Nat.mul_le_mul_left _ (by omega)
+          have hr : (b_vec.val[2]!).val + ((a_vec.val[2]!).val + (chunk.val[2]!).val) +
+                    k * ((a_vec.val[2]!).val + (chunk.val[2]!).val) + 255 * k * (k+1) / 2 =
+                    (b_vec.val[2]!).val + (k+1) * (a_vec.val[2]!).val +
+                    (k+1) * (chunk.val[2]!).val + 255 * k * (k+1) / 2 := by ring
+          rw [hr]; omega
+        | 3, _ =>
+          have hb := hbvec 3 (by omega); rw [htri] at hb
+          rw [b_vec1_post4, a_vec1_post4, val_post4]
+          have hk : (k + 1) * (chunk.val[3]!).val ≤ (k + 1) * 255 :=
+            Nat.mul_le_mul_left _ (by omega)
+          have hr : (b_vec.val[3]!).val + ((a_vec.val[3]!).val + (chunk.val[3]!).val) +
+                    k * ((a_vec.val[3]!).val + (chunk.val[3]!).val) + 255 * k * (k+1) / 2 =
+                    (b_vec.val[3]!).val + (k+1) * (a_vec.val[3]!).val +
+                    (k+1) * (chunk.val[3]!).val + 255 * k * (k+1) / 2 := by ring
+          rw [hr]; omega
+
+/-- Wrapper for `compute_loop0_loop0` at chunks-of-length-4 with allLt-MOD initial vectors. -/
+theorem compute_loop0_loop0_safe (iter : core.slice.iter.ChunksExact Std.U8)
+    (a_vec b_vec : algo.U32X4)
+    (hlen : iter.chunks.length ≤ 5552)
+    (hcl : ∀ c ∈ iter.chunks, c.val.length = 4)
+    (havec : U32X4.allLt a_vec MOD)
+    (hbvec : U32X4.allLt b_vec MOD) :
+    compute_loop0_loop0 iter a_vec b_vec ⦃ _ => True ⦄ := by
+  apply compute_loop0_loop0_safe_aux 5552 iter a_vec b_vec hlen hcl
+  · intro i hi
+    have ha : (a_vec.val[i]!).val < MOD := by
+      match i, hi with
+      | 0, _ => exact havec.1
+      | 1, _ => exact havec.2.1
+      | 2, _ => exact havec.2.2.1
+      | 3, _ => exact havec.2.2.2
+    have hmod : MOD = 65521 := rfl
+    have hmax : Std.U32.max = 4294967295 := Std.U32.max_eq
+    omega
+  · intro i hi
+    have ha : (a_vec.val[i]!).val < MOD := by
+      match i, hi with
+      | 0, _ => exact havec.1
+      | 1, _ => exact havec.2.1
+      | 2, _ => exact havec.2.2.1
+      | 3, _ => exact havec.2.2.2
+    have hb : (b_vec.val[i]!).val < MOD := by
+      match i, hi with
+      | 0, _ => exact hbvec.1
+      | 1, _ => exact hbvec.2.1
+      | 2, _ => exact hbvec.2.2.1
+      | 3, _ => exact hbvec.2.2.2
+    have hmod : MOD = 65521 := rfl
+    have hmax : Std.U32.max = 4294967295 := Std.U32.max_eq
+    have hconst : 255 * 5552 * (5552 + 1) / 2 = 3930857640 := by decide
+    omega
+
+/-- Inductive aux for `compute_loop0`: outer loop over CHUNK_SIZE-byte chunks.
+    Each iteration calls `compute_loop0_loop0` (inner panic-free via the wrapper),
+    then reduces a_vec, b_vec, and b modulo MOD, preserving the invariants. -/
+private theorem compute_loop0_safe_aux (n : Nat) (i : Std.Usize)
+    (iter : core.slice.iter.ChunksExact Std.U8) (a b : Std.U32)
+    (a_vec b_vec : algo.U32X4)
+    (hrem : iter.chunks.length ≤ n)
+    (hcl_outer : ∀ c ∈ iter.chunks, c.val.length = CHUNK_SIZE)
     (hi : i.val = CHUNK_SIZE)
     (ha : a.val ≤ 65535)
     (hb : b.val ≤ 65535)
@@ -665,7 +817,94 @@ theorem compute_loop0_safe (i : Std.Usize) (iter : core.slice.iter.ChunksExact S
     (hbvec : U32X4.allLt b_vec MOD) :
     compute_loop0 i iter a b a_vec b_vec ⦃ p =>
       p.1.val ≤ 65535 ∧ U32X4.allLt p.2.1 MOD ∧ U32X4.allLt p.2.2 MOD ⦄ := by
-  sorry
+  induction n generalizing iter b a_vec b_vec with
+  | zero =>
+    have hempty : iter.chunks = [] := List.length_eq_zero_iff.mp (by omega)
+    unfold algo.Adler32.compute_loop0
+    simp only [core.slice.iter.IteratorChunksExact.next, hempty]
+    exact ⟨hb, havec, hbvec⟩
+  | succ k ih =>
+    unfold algo.Adler32.compute_loop0
+    simp [core.slice.iter.IteratorChunksExact.next]
+    by_cases hempty : iter.chunks = []
+    · rw [hempty]
+      have hlen : a_vec.val.length = 4 := a_vec.property
+      have e0 : a_vec.val[0]! = a_vec.val[0] := getElem!_pos _ _ (by omega)
+      have e1 : a_vec.val[1]! = a_vec.val[1] := getElem!_pos _ _ (by omega)
+      have e2 : a_vec.val[2]! = a_vec.val[2] := getElem!_pos _ _ (by omega)
+      have e3 : a_vec.val[3]! = a_vec.val[3] := getElem!_pos _ _ (by omega)
+      obtain ⟨h0, h1, h2, h3⟩ := havec
+      rw [e0] at h0; rw [e1] at h1; rw [e2] at h2; rw [e3] at h3
+      exact ⟨hb, h0, h1, h2, h3, hbvec⟩
+    · obtain ⟨chunk, chunks, hchunks⟩ : ∃ chunk chunks, iter.chunks = chunk :: chunks := by
+        cases h_eq : iter.chunks
+        · exact absurd h_eq hempty
+        · exact ⟨_, _, rfl⟩
+      have hchunk_len : chunk.val.length = CHUNK_SIZE :=
+        hcl_outer chunk (by rw [hchunks]; exact List.mem_cons_self)
+      have hchunks_len : ∀ c ∈ chunks, c.val.length = CHUNK_SIZE := by
+        intro c hc; exact hcl_outer c (by rw [hchunks]; exact List.mem_cons_of_mem _ hc)
+      rw [hchunks]; simp
+      -- Precompute: i1.val = i.val = CHUNK_SIZE (the cast doesn't lose info).
+      have hCS_lt : (CHUNK_SIZE : Nat) < 2 ^ UScalarTy.U32.numBits := by decide
+      have hcast : (UScalar.cast UScalarTy.U32 i).val = CHUNK_SIZE := by
+        rw [UScalar.cast_val_mod_pow_of_inBounds_eq]
+        · exact hi
+        · rw [hi]; exact hCS_lt
+      have hmax := Std.U32.max_eq
+      step              -- chunks_exact chunk 4
+      step with compute_loop0_loop0_safe  -- inner-loop call (no postcondition)
+      step              -- cast i to U32
+      have hMOD_eq : algo.Adler32.compute.MOD.val = MOD := by
+        simp [algo.Adler32.compute.MOD, MOD]
+      have hMOD_pos : 0 < algo.Adler32.compute.MOD.val := by rw [hMOD_eq]; decide
+      have hMOD_ne : algo.Adler32.compute.MOD.val ≠ 0 := by omega
+      step              -- i1 * a  (hmax auto-discharged via hcast/hmax in scope)
+      step              -- b + i2  (likewise)
+      step              -- rem_assign a_vec1 MOD (hm: 0 < MOD — discharged via hMOD_pos)
+      step              -- rem_assign b_vec1 MOD
+      step              -- b1 % MOD
+      -- The goal's postcondition has `U32X4.allLt p.2.1` *expanded* by simp (4
+      -- conjuncts using `[0]` rather than `[0]!`). Weaken via spec_imp_exists.
+      have ih_app := ih { chunks := chunks, remainder := iter.remainder } b2 a_vec2 b_vec2
+      apply Aeneas.Std.WP.exists_imp_spec
+      have ⟨p, hp, hpp⟩ := Aeneas.Std.WP.spec_imp_exists (ih_app ?_ ?_ ?_ ?_ ?_)
+      refine ⟨p, hp, ?_⟩
+      · -- Convert hpp from `U32X4.allLt` form to expanded `[i]` form.
+        have hlen21 : p.2.1.val.length = 4 := p.2.1.property
+        have e0 : p.2.1.val[0]! = p.2.1.val[0] := getElem!_pos _ _ (by omega)
+        have e1 : p.2.1.val[1]! = p.2.1.val[1] := getElem!_pos _ _ (by omega)
+        have e2 : p.2.1.val[2]! = p.2.1.val[2] := getElem!_pos _ _ (by omega)
+        have e3 : p.2.1.val[3]! = p.2.1.val[3] := getElem!_pos _ _ (by omega)
+        obtain ⟨h1, ⟨h21, h22, h23, h24⟩, h3⟩ := hpp
+        rw [e0] at h21; rw [e1] at h22; rw [e2] at h23; rw [e3] at h24
+        exact ⟨h1, h21, h22, h23, h24, h3⟩
+      · have : (chunk :: chunks).length ≤ k + 1 := hchunks.symm ▸ hrem
+        simp at this; omega
+      · exact hchunks_len
+      · -- b2 = b1 % MOD < MOD ≤ 65535.
+        rw [b2_post]
+        have hmod : algo.Adler32.compute.MOD.val < 65536 := by
+          simp [algo.Adler32.compute.MOD]
+        have := Nat.mod_lt b1.val hMOD_pos
+        omega
+      · rw [← hMOD_eq]
+        exact ⟨a_vec2_post1, a_vec2_post2, a_vec2_post3, a_vec2_post4⟩
+      · rw [← hMOD_eq]
+        exact ⟨b_vec2_post1, b_vec2_post2, b_vec2_post3, b_vec2_post4⟩
+
+theorem compute_loop0_safe (i : Std.Usize) (iter : core.slice.iter.ChunksExact Std.U8)
+    (a b : Std.U32) (a_vec b_vec : algo.U32X4)
+    (hi : i.val = CHUNK_SIZE)
+    (ha : a.val ≤ 65535)
+    (hb : b.val ≤ 65535)
+    (hcl_outer : ∀ c ∈ iter.chunks, c.val.length = CHUNK_SIZE)
+    (havec : U32X4.allLt a_vec MOD)
+    (hbvec : U32X4.allLt b_vec MOD) :
+    compute_loop0 i iter a b a_vec b_vec ⦃ p =>
+      p.1.val ≤ 65535 ∧ U32X4.allLt p.2.1 MOD ∧ U32X4.allLt p.2.2 MOD ⦄ := by
+  exact compute_loop0_safe_aux iter.chunks.length i iter a b a_vec b_vec
+    (le_refl _) hcl_outer hi ha hb havec hbvec
 
 /-! ## Main theorem -/
 
