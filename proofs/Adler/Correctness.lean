@@ -2635,6 +2635,24 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
     have h_sub_mod : (bytes1.val.length - chunked_bytes.val.length + chunked_bytes.val.length) % 4 = 0 := by
       rw [← this]; exact h_b1_mod
     omega
+  -- The big remaining work: align Aeneas state vars with compute_pure_tail.
+  --
+  -- 1. iter.chunks.map chunk_nat = chunked.toChunks CHUNK_SIZE (chunks_exact_chunks_toChunks)
+  -- 2. iter1.chunks.map chunk_nat = chunks4 rem_chunk (chunks_exact_chunks_nat)
+  -- 3. toFin4 a_vec, toFin4 b_vec = outer-foldl-result.2.1, .2.2 (b1_post11, b1_post12)
+  -- 4. toFin4 a_vec1, toFin4 b_vec1 = inner_step foldl over chunks4 rem_chunk (a_vec1_post1/2)
+  -- 5. a_vec2 = vec_mod a_vec1, b_vec2 = vec_mod b_vec1 (a_vec2_postN, b_vec2_postN)
+  -- 6. b_vec3 = b_vec2 * 4 elementwise (b_vec3_postN)
+  -- 7. a5 = self.a + Σ av_m_i; b4 = (b1 + rem_chunk.length * self.a) % MOD + Σ bv_components
+  -- 8. a6, b5 = (a5, b4).foldl trailing_step remainder_bytes
+  -- 9. Therefore (a6 % MOD, b5 % MOD) = compute_pure_tail's output.
+  --
+  -- This requires obtaining the explicit equations `chunks_exact ... = ok iter` and
+  -- `chunks_exact ... = ok iter1` to invoke chunks_exact_chunks_{toChunks,nat}.
+  -- These equations are implicit in the @[step]-tagged spec used during the
+  -- prep arithmetic; recovering them requires restructuring Phase 1 to use
+  -- `step with chunks_exact_chunks_*_spec` instead of the auto-step (after
+  -- establishing the divisibility, which we now have).
   sorry
 
 set_option maxHeartbeats 4000000 in
