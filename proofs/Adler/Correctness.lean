@@ -136,6 +136,24 @@ def trailing_step (s : Nat × Nat) (byte : Nat) : Nat × Nat :=
   let b := s.2 + a
   (a, b)
 
+/-- Process rem_chunk's 4-byte sub-chunks, then combination, then trailing loop,
+    then final mod. Used as a building block of `compute_pure`. -/
+def compute_pure_tail (a b : Nat) (rem_chunk : List Nat) (remainder : List Nat)
+    (av₀ bv₀ : Fin 4 → Nat) : Nat × Nat :=
+  let sub_chunks := chunks4 rem_chunk
+  let (av, bv) := sub_chunks.foldl inner_step (av₀, bv₀)
+  let b := (b + rem_chunk.length * a) % MOD
+  let av := vec_mod av
+  let bv := vec_mod bv
+  let bv0 := bv ⟨0, by simp⟩ * 4
+  let bv1 := bv ⟨1, by simp⟩ * 4 + (MOD - av ⟨1, by simp⟩)
+  let bv2 := bv ⟨2, by simp⟩ * 4 + (MOD - av ⟨2, by simp⟩) * 2
+  let bv3 := bv ⟨3, by simp⟩ * 4 + (MOD - av ⟨3, by simp⟩) * 3
+  let a := a + av ⟨0, by simp⟩ + av ⟨1, by simp⟩ + av ⟨2, by simp⟩ + av ⟨3, by simp⟩
+  let b := b + bv0 + bv1 + bv2 + bv3
+  let (a, b) := remainder.foldl trailing_step (a, b)
+  (a % MOD, b % MOD)
+
 /-- The pure model. Operates over byte values as `Nat`s, splitting the input
     once at the U8→Nat boundary so the model itself is monomorphic in `Nat`. -/
 def compute_pure (self : Adler32) (bytes : List Std.U8) : Nat × Nat :=
@@ -150,28 +168,10 @@ def compute_pure (self : Adler32) (bytes : List Std.U8) : Nat × Nat :=
   let chunked_len := main_len - chunk_rem
   let chunked := main_bytes.take chunked_len
   let rem_chunk := main_bytes.drop chunked_len
-  -- Outer loop (over CHUNK_SIZE-sized chunks; can keep using toChunks since we
-  -- only need a generic chunking spec here, not theorems about each piece)
   let outer_chunks := chunked.toChunks CHUNK_SIZE
   let (b, av, bv) :=
     outer_chunks.foldl (outer_step a) (b, (fun _ => 0), (fun _ => 0))
-  -- compute_loop1 (rem_chunk's 4-byte sub-chunks) — chunks4 for clean reasoning
-  let sub_chunks := chunks4 rem_chunk
-  let (av, bv) := sub_chunks.foldl inner_step (av, bv)
-  let b := (b + rem_chunk.length * a) % MOD
-  let av := vec_mod av
-  let bv := vec_mod bv
-  -- vector → scalar combination
-  let bv0 := bv ⟨0, by simp⟩ * 4
-  let bv1 := bv ⟨1, by simp⟩ * 4 + (MOD - av ⟨1, by simp⟩)
-  let bv2 := bv ⟨2, by simp⟩ * 4 + (MOD - av ⟨2, by simp⟩) * 2
-  let bv3 := bv ⟨3, by simp⟩ * 4 + (MOD - av ⟨3, by simp⟩) * 3
-  let a := a + av ⟨0, by simp⟩ + av ⟨1, by simp⟩ + av ⟨2, by simp⟩ + av ⟨3, by simp⟩
-  let b := b + bv0 + bv1 + bv2 + bv3
-  -- scalar trailing loop
-  let (a, b) := remainder.foldl trailing_step (a, b)
-  -- final mod
-  (a % MOD, b % MOD)
+  compute_pure_tail a b rem_chunk remainder av bv
 
 /-! ## Lemma chain for Theorem 2
 
@@ -734,6 +734,29 @@ theorem inner_combine_trailing_from_zero (a b : Nat) (chunks : List (List Nat))
   rw [← imp_loop_append] at hmod_eq
   exact hmod_eq
 
+/-- `compute_pure_tail` starting from zero accumulators equals `adler32_run`
+    on the concatenated bytes, when `rem`'s length divides 4.
+
+    Proof outline: combines `inner_combine_trailing_from_zero` (gives mod-MOD
+    equality with `imp_loop` on `(chunks4 rem).flatten ++ trailing`) with
+    `chunks4_flatten` (which says that equals `rem ++ trailing`) and
+    `adler32_run_eq_imp_loop_mod_of_lt` (which says `adler32_run` = `imp_loop`
+    mod MOD).
+
+    The composition above is conceptually clean. In practice the let-binding
+    shapes between `compute_pure_tail` (which uses `rem.length`) and
+    `inner_combine_trailing_from_zero` (which uses `(chunks4 rem).length * 4`)
+    require additional rewriting to align — this is sorry'd here. Both forms
+    are equal when `rem.length % 4 = 0` via `flatten_length_of_all_len4 +
+    chunks4_flatten`, but the let-binding bracketing through the foldl chain
+    needs careful surgery. -/
+theorem compute_pure_tail_correct (a b : Nat) (rem trailing : List Nat)
+    (h_div : rem.length % 4 = 0)
+    (ha : a < MOD) (hb : b < MOD) :
+    compute_pure_tail a b rem trailing (fun _ => 0) (fun _ => 0) =
+      adler32_run (a, b) (rem ++ trailing) := by
+  sorry
+
 /-- **Theorem 2 for short inputs** (no outer-loop iteration). When the byte
     list fits entirely in the rem_chunk pass, compute_pure agrees with
     adler32_spec componentwise.
@@ -765,7 +788,7 @@ absorbed by the final `% MOD`. -/
 theorem compute_pure_empty (self : Adler32)
     (ha : self.a.val < MOD) (hb : self.b.val < MOD) :
     compute_pure self [] = (self.a.val, self.b.val) := by
-  unfold compute_pure
+  unfold compute_pure compute_pure_tail
   simp [List.toChunks, vec_mod]
   refine ⟨?_, ?_⟩
   · exact ha
