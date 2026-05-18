@@ -593,14 +593,79 @@ theorem inner_combine_from_zero (a b : Nat) (chunks : List (List Nat))
                 (a + av₀ + av₁ + av₂ + av₃) % MOD :=
       (((Nat.ModEq.refl a).add m0).add m1 |>.add m2 |>.add m3)
     rw [main]; ring_nf
-  · -- b_post % MOD = (imp_loop init flat).2 % MOD via combine_b_correct.
-    -- Have:    flat_weighted_sum_eq_lanes: 4*∑bv = ws(flat) + 1*av[1] + 2*av[2] + 3*av[3]
-    -- Derive:  4*∑bv_m ≡ ws(flat) + 1*av_m[1] + 2*av_m[2] + 3*av_m[3] (mod MOD)
-    --         (by replacing bv/av with bv_m/av_m mod-equivalently)
-    -- Then:   combine_b_correct gives (combine_b _ av_m bv_m) % MOD =
-    --                                 (b + n*a + ws(flat)) % MOD
-    --       = (b + n*a + ws(flat)) % MOD = imp_loop_snd's value mod MOD.
-    sorry
+  · -- b_post % MOD = (imp_loop init flat).2 % MOD.
+    -- Apply combine_b_correct with w := weighted_sum chunks.flatten.
+    -- Need: 4 * sumBv_m ≡ weighted_sum flat + ∑i·av_m[i] (mod MOD).
+    rw [imp_loop_snd]
+    -- Set up the modded av and bv as the abstract Fin 4 → Nat values combine_b takes.
+    set av' : Fin 4 → Nat := vec_mod (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1
+    set bv' : Fin 4 → Nat := vec_mod (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).2
+    -- av' i < MOD (the precondition combine_b_correct needs).
+    have h_av_lt : ∀ i, av' i < MOD := fun i => by
+      simp [av', vec_mod]; exact Nat.mod_lt _ (by decide)
+    -- The modular identity: 4 * sumBv' ≡ ws(flat) + 1·av'[1] + 2·av'[2] + 3·av'[3] (mod MOD)
+    have h_id_mod :
+        (4 * (bv' ⟨0, by simp⟩ + bv' ⟨1, by simp⟩ + bv' ⟨2, by simp⟩ + bv' ⟨3, by simp⟩)) % MOD =
+        (weighted_sum chunks.flatten + 1 * av' ⟨1, by simp⟩ + 2 * av' ⟨2, by simp⟩ +
+            3 * av' ⟨3, by simp⟩) % MOD := by
+      -- Unmodded identity from flat_weighted_sum_eq_lanes:
+      -- ws(flat) + 1*av[1] + 2*av[2] + 3*av[3] = 4*(bv[0]+bv[1]+bv[2]+bv[3])
+      -- where av[i] = (lane i).sum, bv[i] = ws(lane i).
+      have hid := h_id_unmodded
+      -- Replace lane sums (av side) and lane weighted_sums (bv side) with the
+      -- inner_step result components. Note: h0.1 isn't applicable here because
+      -- (lane chunks 0).sum doesn't appear in the hypothesis (only via h1..h3 in
+      -- the LHS weighted-sum terms, and h0..h3 via the weighted_sum bv terms).
+      rw [← h1.1, ← h2.1, ← h3.1, ← h0.2, ← h1.2, ← h2.2, ← h3.2] at hid
+      -- Now hid: ws(flat) + 1*av_unmodded[1] + ... = 4 * (bv_unmodded[0] + ...)
+      -- Apply mod to both sides:
+      have hid_mod := congrArg (· % MOD) hid
+      simp only at hid_mod
+      -- Replace each av_unmodded[i] with av'[i] = av_unmodded[i] % MOD (mod MOD).
+      -- Use Nat.ModEq.
+      simp only [av', bv', vec_mod]
+      -- Want: 4 * (av₀%MOD + av₁%MOD + av₂%MOD + av₃%MOD) ≡ ws + 1·(av₁%MOD) + 2·(av₂%MOD) + 3·(av₃%MOD) [MOD MOD]
+      -- where av_i means the inner_loop output for component i.
+      set bv₀ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).2 ⟨0, by simp⟩
+      set bv₁ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).2 ⟨1, by simp⟩
+      set bv₂ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).2 ⟨2, by simp⟩
+      set bv₃ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).2 ⟨3, by simp⟩
+      set av₁ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1 ⟨1, by simp⟩
+      set av₂ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1 ⟨2, by simp⟩
+      set av₃ := (List.foldl inner_step ((fun _ => 0), (fun _ => 0)) chunks).1 ⟨3, by simp⟩
+      -- hid_mod (after rewrites): (ws + 1*av₁ + 2*av₂ + 3*av₃) % MOD = (4*(bv₀+bv₁+bv₂+bv₃)) % MOD
+      have lhs_eq : 4 * (bv₀ % MOD + bv₁ % MOD + bv₂ % MOD + bv₃ % MOD) ≡
+                    4 * (bv₀ + bv₁ + bv₂ + bv₃) [MOD MOD] :=
+        Nat.ModEq.mul_left 4
+          (((Nat.mod_modEq _ _).add (Nat.mod_modEq _ _)).add (Nat.mod_modEq _ _) |>.add
+            (Nat.mod_modEq _ _))
+      have rhs_eq : weighted_sum chunks.flatten + 1 * (av₁ % MOD) + 2 * (av₂ % MOD) + 3 * (av₃ % MOD) ≡
+                    weighted_sum chunks.flatten + 1 * av₁ + 2 * av₂ + 3 * av₃ [MOD MOD] :=
+        (((Nat.ModEq.refl (weighted_sum chunks.flatten)).add
+              (Nat.ModEq.mul_left 1 (Nat.mod_modEq _ _))).add
+            (Nat.ModEq.mul_left 2 (Nat.mod_modEq _ _))).add
+          (Nat.ModEq.mul_left 3 (Nat.mod_modEq _ _))
+      -- hid is the unmodded identity (after rewriting in inner_step terms):
+      --   ws + 1*av₁ + 2*av₂ + 3*av₃ = 4 * (bv₀ + bv₁ + bv₂ + bv₃)
+      -- Take % MOD: hid_eq below.
+      have hid_eq : (weighted_sum chunks.flatten + 1 * av₁ + 2 * av₂ + 3 * av₃) % MOD =
+                    (4 * (bv₀ + bv₁ + bv₂ + bv₃)) % MOD := by rw [hid]
+      -- Chain: lhs % MOD = 4*(bv₀+...+bv₃) % MOD       (lhs_eq)
+      --                  = (ws + 1*av₁ + 2*av₂ + 3*av₃) % MOD   (hid_eq.symm)
+      --                  = (ws + 1*(av₁%MOD) + 2*(av₂%MOD) + 3*(av₃%MOD)) % MOD  (rhs_eq.symm)
+      have := (lhs_eq.trans (Nat.ModEq.symm (Nat.ModEq.refl _).symm)).symm
+      calc 4 * (bv₀ % MOD + bv₁ % MOD + bv₂ % MOD + bv₃ % MOD) % MOD
+          = 4 * (bv₀ + bv₁ + bv₂ + bv₃) % MOD := lhs_eq
+        _ = (weighted_sum chunks.flatten + 1 * av₁ + 2 * av₂ + 3 * av₃) % MOD := hid_eq.symm
+        _ = (weighted_sum chunks.flatten + 1 * (av₁ % MOD) + 2 * (av₂ % MOD) + 3 * (av₃ % MOD)) % MOD := rhs_eq.symm
+    -- Apply combine_b_correct.
+    have hcomb := combine_b_correct ((b + chunks.length * 4 * a) % MOD)
+                    (weighted_sum chunks.flatten) av' bv' h_av_lt h_id_mod
+    rw [hcomb]
+    -- Goal: ((b + n*a) % MOD + ws(flat)) % MOD = (b + flat.length * a + ws(flat)) % MOD
+    rw [flatten_length_of_all_len4 chunks h_size]
+    rw [Nat.add_mod _ (weighted_sum chunks.flatten), Nat.mod_mod, ← Nat.add_mod]
+    ring_nf
 
 /-! ### Sanity check: empty-bytes case
 
