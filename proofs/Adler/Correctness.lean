@@ -2659,6 +2659,27 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
       rw [List.map_map]; rfl
     rw [h_eq1, iter1_post1, ← chunked_bytes_post4]
     exact toChunksExact_4_eq_chunks4 remainder_chunk.val h_remainder_chunk_div_4
+  -- Bytes-level equalities for compute_pure_tail args.
+  have h_chunked_eq : chunked_bytes.val.map (fun (b : Std.U8) => b.val) =
+      ((bytes.val.map (fun (b : Std.U8) => b.val)).take
+        ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+          (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4)).take
+        ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+          (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4 -
+        ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+          (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4) % CHUNK_SIZE) := by
+    rw [chunked_bytes_post3]
+    simp [List.map_take, h_raw_len]
+  have h_rem_chunk_eq : remainder_chunk.val.map (fun (b : Std.U8) => b.val) =
+      ((bytes.val.map (fun (b : Std.U8) => b.val)).take
+        ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+          (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4)).drop
+        ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+          (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4 -
+        ((bytes.val.map (fun (b : Std.U8) => b.val)).length -
+          (bytes.val.map (fun (b : Std.U8) => b.val)).length % 4) % CHUNK_SIZE) := by
+    rw [chunked_bytes_post4]
+    simp [List.map_drop, List.map_take, h_raw_len]
   sorry
 
 set_option maxHeartbeats 4000000 in
