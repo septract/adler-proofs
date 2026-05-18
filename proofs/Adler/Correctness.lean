@@ -1389,9 +1389,9 @@ theorem chunks_exact_chunks_nat (s : Slice Std.U8)
   exact toChunksExact_4_eq_chunks4 s.val h_div
 
 /-- `toChunksExact n hn xs` equals `xs.toChunks n` (modulo `List.map`) when
-    `xs.length % n = 0`. Statement only — full proof requires generic versions
-    of `toChunks_chunks_len` and `toChunks_flatten_eq` (currently specialized
-    to `List Nat`). -/
+    `xs.length % n = 0`. Sorry'd; needs generic toChunks_flatten_eq +
+    chunks-uniqueness argument (Theorem-2 helpers are specialized to List Nat,
+    and toChunks_flatten_eq is later in the file). -/
 theorem toChunksExact_eq_toChunks (n : Nat) (hn : 0 < n) (xs : List Std.U8)
     (h_div : xs.length % n = 0) :
     (List.toChunksExact n hn xs).1.map (List.map (·.val)) =
@@ -1422,8 +1422,6 @@ theorem chunks_exact_chunks_nat_spec (s : Slice Std.U8) (h_div : s.val.length % 
       iter.remainder.val.length = 0 ∧
       ∀ c ∈ iter.chunks, c.val.length = 4 ⦄ := by
   have h_pos : (0 : Nat) < (4#usize).val := by decide
-  -- Use the @[step] form by extracting the existential and proving each conjunct.
-  -- chunks_exact is total when chunk_size > 0, so we can compute the result.
   have h_call := chunks_exact_spec (T := Std.U8) s 4#usize h_pos
   have ⟨iter, h_eq, h_post⟩ := Aeneas.Std.WP.spec_imp_exists h_call
   apply Aeneas.Std.WP.exists_imp_spec
@@ -1432,6 +1430,26 @@ theorem chunks_exact_chunks_nat_spec (s : Slice Std.U8) (h_div : s.val.length % 
   · simpa using h_post.1
   · have := h_post.2.1
     simp at this
+    rw [this]; omega
+  · exact h_post.2.2
+
+/-- WP-form spec for `chunks_exact s CHUNK_SIZE` with value tracking: when
+    `s.val.length` divides CHUNK_SIZE, the resulting iter's chunks (viewed as
+    `List (List Nat)`) equal `(s.val.map ·.val).toChunks CHUNK_SIZE`. -/
+theorem chunks_exact_chunks_toChunks_spec (s : Slice Std.U8) (n : Std.Usize)
+    (hn : 0 < n.val) (h_div : s.val.length % n.val = 0) :
+    core.slice.Slice.chunks_exact s n ⦃ iter =>
+      iter.chunks.map chunk_nat = (s.val.map (·.val)).toChunks n.val ∧
+      iter.chunks.length = s.val.length / n.val ∧
+      iter.remainder.val.length = 0 ∧
+      ∀ c ∈ iter.chunks, c.val.length = n.val ⦄ := by
+  have h_call := chunks_exact_spec (T := Std.U8) s n hn
+  have ⟨iter, h_eq, h_post⟩ := Aeneas.Std.WP.spec_imp_exists h_call
+  apply Aeneas.Std.WP.exists_imp_spec
+  refine ⟨iter, h_eq, ?_, ?_, ?_, ?_⟩
+  · exact chunks_exact_chunks_toChunks s iter n hn h_eq h_div
+  · exact h_post.1
+  · have := h_post.2.1
     rw [this]; omega
   · exact h_post.2.2
 
