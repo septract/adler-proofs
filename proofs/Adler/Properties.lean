@@ -1,5 +1,27 @@
 import Adler.Funs
 
+/-! # Easy properties of the extracted `Adler32` API
+
+This file collects the small definitional and roundtrip properties of the
+extracted `Adler32` API that don't require any nontrivial loop reasoning.
+The substantive theorems (panic-freedom, refinement, spec equality) live in
+`PanicFreedom.lean` and `Correctness.lean`.
+
+Contents:
+
+* `from_checksum_checksum` — `checksum ∘ from_checksum = id` on `U32`. Proved
+  by reducing to a clean 32-bit identity discharged by `bv_decide`.
+* Trivial RFC 1950 §8 facts: `new_checksum_eq_one`, `default_eq_new`,
+  `clone_eq_self`, `hasher_finish_eq_checksum`, `hasher_write_eq_write_slice`.
+* "Empty iterator" specs for each `compute_loopN` — `@[step]`-tagged so the
+  Aeneas `step` tactic dispatches them automatically at the base case of
+  each induction.
+* Specialized one-shot specs for the post-loop fixed-array operations
+  (`compute_loop2_zero4_iter_spec`, `compute_loop3_set3_iter_spec`,
+  `rem_assign_zero4_MOD`, `mul_assign_zero4_4`) used to prove
+  `compute_empty_no_panic` directly.
+* `compute_empty_no_panic` — the toy panic-freedom result on the empty input. -/
+
 namespace Adler
 
 open Aeneas Aeneas.Std Result
@@ -69,16 +91,18 @@ theorem hasher_write_eq_write_slice (self : Adler32) (bytes : Slice Std.U8) :
 #print axioms hasher_finish_eq_checksum
 #print axioms hasher_write_eq_write_slice
 
-/-! ## Behavior of the `compute` algorithm
+/-! ## Behavior of `compute` on the empty input
 
-We start with the simplest property of `compute`: feeding it the empty input on
-an already-normalized state (`a, b < MOD = 65521`) is the identity. -/
+The simplest property: `compute` doesn't panic on an empty byte slice. The
+substantive panic-freedom theorem (`compute_no_panic` for all inputs) lives
+in `PanicFreedom.lean`. -/
 
-/-! ### Helper specs for the five compute_loop_N functions
+/-! ### Base-case specs for the five `compute_loopN` functions
 
-We build these bottom-up. Each says "given an empty iter, the loop returns ok
-with state unchanged." Aeneas's `partial_fixpoint` lets us unfold the loop and
-inspect the recursive call. -/
+One lemma per loop, all of the same shape: "given an iterator past its end,
+the loop returns `ok` with the state unchanged." Aeneas's `partial_fixpoint`
+lets us `unfold` the loop and inspect the next-iteration combinator directly
+(no `unfold loop`-combinator step is needed in the current extraction). -/
 
 open algo.Adler32 (compute_loop0 compute_loop0_loop0 compute_loop1
                    compute_loop2 compute_loop3 compute_loop4)
@@ -125,7 +149,10 @@ theorem compute_loop0_done (i : Std.Usize) (iter : core.slice.iter.ChunksExact S
   unfold algo.Adler32.compute_loop0
   simp [core.slice.iter.IteratorChunksExact.next, h]
 
-/-! ### WP-form `@[step]` variants — let `step*` dispatch on empty-iter base cases. -/
+/-! ### WP-form `@[step]` variants
+
+These re-package each `compute_loopN_done` as a WP spec so that the Aeneas
+`step` tactic dispatches them automatically at the base case of an induction. -/
 
 @[step]
 theorem compute_loop0_spec_empty (i : Std.Usize) (iter : core.slice.iter.ChunksExact Std.U8)
@@ -155,9 +182,11 @@ theorem compute_loop4_spec_done (iter : core.slice.iter.Iter Std.U8)
   rw [compute_loop4_done iter h a b]
   simp [WP.spec_ok]
 
--- (compute_loop2/3 base-case @[step] specs are NOT useful as @[step] here, because step*
--- would speculatively apply them and produce a False side goal when iter.i < length.
--- We dispatch the iteration via compute_loop2_zero4_iter_spec / compute_loop3_a4_iter_spec below.)
+-- Note: we don't tag `compute_loop2_done`/`compute_loop3_done` as `@[step]` —
+-- `step*` would speculatively apply them and leave a `False` side goal when
+-- `iter.i < length`. The full iterations below
+-- (`compute_loop2_zero4_iter_spec` / `compute_loop3_set3_iter_spec`) cover
+-- both the iterating and base cases, so they are usable as `@[step]`.
 
 /-- `core.slice.Slice.iter s` produces an iterator at index 0 over `s`. -/
 @[step]

@@ -3,32 +3,58 @@ import Adler.BaseSpecs
 
 /-! # Correctness of `Adler32::compute` against the Adler-32 specification
 
-We follow **Option B (refinement)** from the proof-design note:
+The Aeneas-extracted `algo.Adler32.compute` is proved equal to the textbook
+byte-at-a-time Adler-32 formula. The proof is a refinement composition:
 
 ```
-       compute_correct
-       /            \
-  thm 1: compute = ok ∘ compute_pure    thm 2: compute_pure = adler32_spec
-       (Aeneas extraction faithful)         (algorithm correctness, pure math)
+       compute_correct       (compute self bytes = ok ⟨a, b⟩, where (a, b) is the spec)
+       ╱             ╲
+   Theorem 1                      Theorem 2
+   compute = ok ∘ compute_pure    compute_pure = adler32_spec
+   (Aeneas extraction faithful)   (algorithm correctness)
 ```
 
-* **`adler32_spec`** is the simple byte-at-a-time formula. Independent of
-  Aeneas, U32X4, chunking, or any implementation choices.
-* **`compute_pure`** is a faithful pure-Lean transcription of the Rust code:
-  same outer/inner loop structure, same chunk sizes, same deferred mod-MOD
-  reductions, same vector-to-scalar combination at the end. Operates over
-  `List U8` and `Nat`, with no `Result` monad. Its body is a structural
-  composition of folds.
-* **Theorem 1** (`compute_refines_compute_pure`): the Aeneas-extracted
-  `compute` returns `ok (compute_pure self bytes.val)`. Connects panic-freedom
-  + exact value-tracking through every loop body.
-* **Theorem 2** (`compute_pure_eq_spec`): the model's output equals the spec's.
-  This is where the algebraic vector→scalar identity lives — pure manipulation
-  of `List.sum`.
-* **Top-level** (`compute_correct`): trivial composition of (1) and (2).
+The middle term `compute_pure` is a pure-Lean transcription of the Rust
+algorithm (same outer/inner loop structure, same `CHUNK_SIZE`, same deferred
+mod-MOD reductions, same vector→scalar fold-back), but stripped of the
+`Result` monad and operating on `List Nat` instead of slices of `U8`. It is
+the simplest object that can be both compared against the Aeneas extraction
+(Theorem 1, mechanical refinement) and against the spec (Theorem 2, pure
+math). Splitting at `compute_pure` keeps the algebraic content (mod
+arithmetic, vector→scalar identity) separate from the bookkeeping (overflow
+bounds, iterator state, `partial_fixpoint` unfolding).
 
-The math constants `MOD` and `CHUNK_SIZE` and the `U32X4.allLt` predicate are
-shared with `PanicFreedom.lean`. -/
+## Definitions in this file
+
+* `adler32_spec` — the byte-at-a-time reference formula. Independent of
+  Aeneas, vectorization, or chunking.
+* `compute_pure` — pure-Nat mirror of the Rust implementation; folds over
+  `bytes.map (·.val)` in the same shape as the extracted code.
+* `compute_pure_tail` — the inner half of `compute_pure` (vector inner loop +
+  trailing-bytes scalar loop); extracted so we can reason about it in
+  isolation across the outer-loop induction.
+
+## Theorems
+
+* `compute_val_correct` (Theorem 1, WP-form): the value-tracking core. Each
+  Aeneas loop returns a value the equality lemmas can describe, and the chain
+  threads through `compute_loop0_correct` → `compute_loop1_correct` →
+  `compute_loop2_correct` → `compute_loop3_correct` → `compute_loop4_correct`.
+* `compute_refines_compute_pure` (Theorem 1, packaged form): unwraps the WP
+  spec into the user-facing `compute = ok { a, b }` equation.
+* `compute_pure_eq_spec` (Theorem 2): the vector→scalar identity plus
+  `% MOD` distributivity. Built up from `flat_weighted_sum_eq_lanes`,
+  `outer_loop_collapse`, and `compute_pure_tail_correct`.
+
+Both theorems are sorry-free; their `#print axioms` is
+`{propext, Classical.choice, Quot.sound}`.
+
+## Shared with other files
+
+`MOD`, `CHUNK_SIZE`, the `U32X4.allLt` bound predicate, and the
+`@[step]`-tagged value-tracking specs live in `Adler.BaseSpecs` (in a
+`BaseSpecs` sub-namespace to coexist with the bounds-only versions in
+`Adler.PanicFreedom`). This file `open`s that namespace. -/
 
 namespace Adler
 
@@ -992,42 +1018,27 @@ theorem compute_pure_eq_spec_empty (self : Adler32)
   rw [compute_pure_empty self ha hb]
   simp [adler32_spec, adler32_run]
 
-/-! ## Status
+/-! ## Theorem 1 — value-tracking specs for each `compute_loopN`
 
-**Theorem 2** (`compute_pure_eq_spec`): ✅ **fully proved**. Zero sorries in
-its body and all helper lemmas. Built from:
-* Vector→scalar identity (`flat_weighted_sum_eq_lanes`)
-* Modular adjustment (`adjustment_collapses_mod`, `combine_b_correct`)
-* Outer-loop collapse (`outer_loop_collapse`, `inner_step_foldl_mod_eq`)
-* Tail correctness (`compute_pure_tail_correct`,
-  `compute_pure_tail_mod_invariant`, `compute_pure_tail_absorb_prev`)
-* `List.toChunks` plumbing (`toChunks_flatten_eq`, `toChunks_chunks_len`,
-  `toChunks_length_of_dvd`)
+Each Aeneas-extracted loop has a `compute_loopN_correct` theorem below whose
+postcondition pins down the loop's exact output as a `List.foldl` over the
+remaining input. These are then composed by `compute_val_correct` (the WP
+form of Theorem 1) to match `compute_pure` step-for-step.
 
-**Theorem 1** (`compute_refines_compute_pure`): in progress. The work is:
+Correspondence with `compute_pure`:
 
-  (a) Add a "value-tracking" postcondition to each `compute_loopN_safe_aux`.
-      Currently they're `⦃ _ => True ⦄`; they need to expose the exact final
-      values of `(a_vec, b_vec)` (or `a`, `b`) in terms of the input chunks.
+| Aeneas loop                | tracks in `compute_pure`              |
+|----------------------------|---------------------------------------|
+| `compute_loop4_correct`    | `remainder.foldl trailing_step ...`   |
+| `compute_loop2_correct`    | `a' = a + Σ a_vec`                    |
+| `compute_loop3_correct`    | `b'' = b' + Σ adjusted_b_vec`         |
+| `compute_loop0_loop0_correct` / `compute_loop1_correct` | `(chunks4 _).foldl inner_step ...` |
+| `compute_loop0_correct`    | `outer_chunks.foldl outer_step ...`   |
 
-  (b) For the `_aux`s, this means the induction's postcondition becomes an
-      equality with a `List.foldl` over the remaining chunks. The step-cases
-      we already proved go through with `omega` replaced by `ring`/`linarith`
-      on the closed-form sums.
-
-  (c) For the top-level `compute_no_panic`'s structure, each `step` and
-      `step with` invocation needs its postcondition tracked through; the
-      `simp_all`/`scalar_tac +nonLin` repeats need to become explicit equality
-      reasoning.
-
-  (d) Final unification with `compute_pure`'s structure: each Aeneas-extracted
-      block (cast, mul, add, rem_assign, …) corresponds to a specific operation
-      in `compute_pure`. Need lemmas: `U32X4.from`'s spec already gives this
-      for `inner_step`; `rem_assign`'s spec for `vec_mod`; etc.
-
-Estimated remaining effort for theorem 1: ~1000-1500 lines of Lean.
-
-## Theorem 1 — value-tracking specs for each compute_loopN -/
+Each `_correct` mirrors the corresponding `_safe` lemma in `PanicFreedom.lean`
+but with the `⦃ _ => True ⦄` postcondition strengthened to expose values.
+The proofs proceed by the same induction-on-`n` skeleton as `_safe`; the
+additional bookkeeping is in the postcondition, not the tactic structure. -/
 
 /-! ### compute_loop4 — trailing-byte loop
 
@@ -2123,13 +2134,9 @@ theorem compute_loop1_correct (iter : core.slice.iter.ChunksExact Std.U8)
 
 /-! ### compute_loop0 — outer loop value tracking
 
-Each outer iteration processes one CHUNK_SIZE-byte chunk via the inner loop,
-adds `CHUNK_SIZE * a` to `b`, then mods all three (a_vec, b_vec, b) by MOD.
-This matches `outer_step` from compute_pure.
-
-**Status**: Statement is correct; full proof in progress (the `_aux` below
-has sorries for the trickiest bridge — Aeneas's chunks_exact's `attach`
-plumbing connecting `iter2.chunks.map (·.val)` to `(toChunksExact ...).1`. -/
+Each outer iteration processes one `CHUNK_SIZE`-byte chunk via the inner
+loop, adds `CHUNK_SIZE * a` to `b`, then mods all three (`a_vec`, `b_vec`,
+`b`) by `MOD`. This matches `outer_step` from `compute_pure`. -/
 
 /-- Convenience: `vec_mod ∘ toFin4 = toFin4` of the `rem_assign` result. -/
 private theorem vec_mod_toFin4_of_rem (v v' : algo.U32X4)
@@ -2304,31 +2311,24 @@ theorem compute_loop0_correct (i : Std.Usize) (iter : core.slice.iter.ChunksExac
 
 /-! ### Theorem 1 — main assembly
 
-The full proof of `compute_refines_compute_pure` would parallel
-`compute_no_panic` in PanicFreedom.lean, swapping each `compute_loopN_safe`
-for the value-tracking `compute_loopN_correct`. The structure:
+`compute_val_correct` mirrors `compute_no_panic` from `PanicFreedom.lean`,
+swapping each `compute_loopN_safe` for the value-tracking
+`compute_loopN_correct`. The body walks through 9 phases:
 
-  Phase 1: prep arithmetic (i2, i3, splits, i6, i7, chunk_end, chunks_exact)
-  Phase 2: step with compute_loop0_correct → tracks outer-loop result
-  Phase 3: chunks_exact for remainder_chunk
-  Phase 4: step with compute_loop1_correct → tracks rem_chunk inner-loop
-  Phase 5: b2 = b1 + i10, rem_assigns, mul_assign, combine + slice_iter
-  Phase 6: step with compute_loop2_correct → a' = a + sum a_vec
-  Phase 7: slice.iter on a4, step with compute_loop3_correct
-  Phase 8: slice.iter on remainder, step with compute_loop4_correct
-  Phase 9: a6 % MOD, b5 % MOD, cast to U16, return ok
+  1. Prep arithmetic (`bytes.split_at`, `chunks_exact` setup)
+  2. `compute_loop0_correct` — outer foldl over `CHUNK_SIZE` chunks
+  3. `chunks_exact` for `remainder_chunk`
+  4. `compute_loop1_correct` — `rem_chunk` inner foldl
+  5. `b += rem_chunk.len * a`, `rem_assign`s, `mul_assign`, set ops
+  6. `compute_loop2_correct` — `a += Σ a_vec`
+  7. `compute_loop3_correct` — `b += Σ adjusted_b_vec`
+  8. `compute_loop4_correct` — trailing-bytes scalar foldl
+  9. Final `a %= MOD`, `b %= MOD`, `U16` casts
 
-Each step's postcondition lines up with one piece of `compute_pure`:
-- compute_loop0_correct's result matches compute_pure's outer-loop foldl
-- compute_loop1_correct's result matches the inner_step foldl in compute_pure_tail
-- compute_loop2/3_correct match the a += sum av, b += sum (adjusted bv) lines
-- compute_loop4_correct matches the trailing-byte foldl in compute_pure_tail
-
-After phase 9, the existential witnesses ha, hb come from a.val % MOD < MOD < 2^16
-and similarly for b.
-
-All `compute_loopN_correct` theorems are now fully proved sorry-free.
-The remaining work is purely the assembly. -/
+Each phase's postcondition lines up with one piece of `compute_pure`'s body.
+The closing block uses `set` to abbreviate the giant pure expressions and
+walks down the equality chain `a5 = a'`, `b4 = b''`, then concludes via
+`Prod.mk.injEq` on the `(a6, b5) = q` foldl identity. -/
 
 /-- `compute_pure` always returns values `< MOD < 2^16`. -/
 theorem compute_pure_lt_mod (self : Adler32) (bytes : List Std.U8) :
@@ -2531,37 +2531,23 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
     rw [Std.UScalar.cast_val_mod_pow_of_inBounds_eq]
     exact h_i27_lt
   rw [h_cast_i25, h_cast_i27, i25_post, i27_post]
-  -- Now goal: (a6.val % MOD, b5.val % MOD) = compute_pure self bytes.val (as pair)
-  -- Now we need to show:
-  --   (a6.val % MOD, b5.val % MOD) = compute_pure self bytes.val
-  -- where a6, b5 come from compute_loop4 on remainder, starting from (a5, b4).
+  -- Goal is now `(a6.val % MOD, b5.val % MOD) = compute_pure self bytes.val`
+  -- as a pair of `Prod` projections. We close it via the alignment chain:
   --
-  -- Chain of identifications (all already in scope as *_post hypotheses):
-  --   a5.val = self.a.val + sum(a_vec2.val.map ·.val)
-  --          = self.a.val + sum_i (vec_mod (a_vec1) i)   [a_vec2 = a_vec1 mod MOD]
-  --          = self.a.val + sum_i (vec_mod (foldl inner_step (a_vec, b_vec)).1 i)
-  --   b4.val = b3.val + (a4-list).sum                    [a4 = b_vec3.set 1 i14 .set 2 i19 .set 3 i24]
-  --          where b3.val = (b1.val + rem_chunk.len * self.a) % MOD
+  --   a5.val  ≡  a'    (compute_pure_tail's `self.a + Σᵢ av_m i`)
+  --   b4.val  ≡  b''   (compute_pure_tail's `b' + bv0 + bv1 + bv2 + bv3`)
+  --   (a6, b5) = remainder.foldl trailing_step (a5, b4)    [from `a6_post`]
   --
-  --   (a6.val, b5.val) = remainder_bytes.foldl trailing_step (a5.val, b4.val)
+  -- giving `(a6, b5) = remainder.foldl trailing_step (a', b'') = compute_pure_tail`.
   --
-  -- And compute_pure self bytes.val unfolds to compute_pure_tail's
-  --   (q.1 % MOD, q.2 % MOD) where q = remainder.foldl trailing_step (a', b'')
-  --   a' = self.a + av_m 0 + .. + av_m 3
-  --   b'' = (b + rem_chunk.length * self.a) % MOD + bv0 + bv1 + bv2 + bv3
-  --   with av_m = vec_mod (chunks4 rem_chunk |>.foldl inner_step (av₀, bv₀)).1
-  --   bv_m = vec_mod (...).2
-  --   av₀, bv₀ = outer_chunks.foldl outer_step ... .2.{1,2}
-  --
-  -- The two foldls match (a5 ≡ a', b4 ≡ b'') via the alignment lemmas:
-  --   - chunks4 ≡ chunks_exact_chunks_nat (proven, used in compute_loop0_loop0)
-  --   - List.toChunks CHUNK_SIZE ≡ chunks_exact_chunks_toChunks (proven)
-  --   - a_vec, b_vec post-compute_loop0 match outer_step's foldl (proven in
-  --     compute_loop0_correct's postcondition: b1_post11/12)
-  --   - a_vec1, b_vec1 post-compute_loop1 match inner_step's foldl (b1_post10/12)
-  --
-  -- The remaining task is symbolic: chain all these *_post hypotheses together
-  -- and apply Nat arithmetic. ~150-250 lines of mechanical rewriting.
+  -- The alignment relies on these `compute_loopN_correct` postconditions:
+  --   * compute_loop0_correct: (b1.val, toFin4 a_vec, toFin4 b_vec) is the result
+  --     of the outer `outer_step` foldl over `iter.chunks` (∼ `outer_chunks`)
+  --   * compute_loop1_correct: (toFin4 a_vec1, toFin4 b_vec1) is the result of
+  --     the inner `inner_step` foldl over `iter1.chunks` (∼ `chunks4 rem_chunk`)
+  --   * The bridges `iter.chunks.map chunk_nat = List.toChunks CHUNK_SIZE _`
+  --     and `iter1.chunks.map chunk_nat = chunks4 _` come from the BaseSpecs
+  --     `chunks_exact_spec` (value-tracking variant).
   unfold compute_pure compute_pure_tail
   simp only
   -- Establish bytes-level equalities
@@ -2720,9 +2706,11 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
     rw [h_zero_vec] at h
     rw [h_iter_align, h_chunked_eq] at h
     exact h
-  -- Bind the giant outer/inner foldl subexpressions for readability.
-  -- We bind them to the SAME form used by h_outer_b / h_outer_av_bv (take-of-take form),
-  -- so those hypotheses match outer_res.{1,2} after set substitutes in the goal.
+  -- Introduce abbreviations matching `compute_pure`'s body: bmap, main_len,
+  -- chunked_take / rem_chunk_drop / rem_drop, plus the outer-foldl result and
+  -- inner-foldl result. These shrink the goal from ~1000 lines of repeated
+  -- take/drop/foldl expressions to a handful of references to `outer_res` and
+  -- `inner_p`.
   set bmap : List Nat := bytes.val.map (fun (b : Std.U8) => b.val) with h_bmap_def
   set main_len : Nat := bmap.length - bmap.length % 4 with h_ml_def
   set cs_off : Nat := main_len - main_len % CHUNK_SIZE with h_csoff_def
@@ -3046,7 +3034,8 @@ theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8)
       Nat.mod_mod_of_dvd main_len (by decide : (4 : Nat) ∣ CHUNK_SIZE) ▸ h_main_div
     have h_cl_div : chunked_len % 4 = 0 := by rw [chunked_len_eq]; omega
     omega
-  -- Structural facts about outer_chunks (rely on sorry'd toChunks lemmas).
+  -- Structural facts about outer_chunks: divisibility, length, and flatten
+  -- come from the `toChunks_*` lemmas proved earlier in this file.
   have h_chunked_dvd_CS : chunked.length % CHUNK_SIZE = 0 := by
     rw [chunked_eq]
     have h_cl_le : chunked_len ≤ main_len := by simp [chunked_len_eq]
@@ -3124,7 +3113,10 @@ theorem compute_pure_eq_spec (self : Adler32) (bytes : Slice Std.U8)
   rw [remainder_eq, List.take_append_drop]
   rfl
 
-/-! ## Top-level — `compute` realizes the spec -/
+/-! ## Top-level — `compute` realizes the spec
+
+The package theorem: `compute = ok ⟨a, b⟩` where `(a, b)` is what the
+mathematical specification predicts. Composes Theorem 1 and Theorem 2. -/
 
 theorem compute_correct (self : Adler32) (bytes : Slice Std.U8)
     (ha : self.a.val < MOD) (hb : self.b.val < MOD) :

@@ -1,16 +1,40 @@
 import Adler.Funs
 
-/-! # Base specs for Adler proofs
+/-! # Base specs for Adler correctness proofs
 
-Shared definitions and value-tracking `@[step]` specs for use in proofs about
-the Aeneas-extracted `Adler32::compute`. Provides constants (`MOD`,
-`CHUNK_SIZE`), the `U32X4.allLt` bound predicate, bridge helpers, and
-`@[step]`-tagged value-tracking specs for the U32X4 operations and
-`chunks_exact`.
+Shared definitions and **value-tracking** `@[step]`-tagged specs for proofs
+about the Aeneas-extracted `Adler32::compute`. Used by `Adler.Correctness`
+to prove `compute_refines_compute_pure` (Theorem 1).
 
-This file deliberately has no `@[step]`-tagged bounds-only specs — every
-spec exposes exact values so that the `step` tactic, when used in correctness
-proofs, leaves enough information to chain through algebraic identities. -/
+## What's here
+
+* `MOD = 65521`, `CHUNK_SIZE = 22208` — the algorithm constants.
+* `U32X4.allLt` — element-wise bound predicate for length-4 `U32` arrays.
+* `allLt_to_iter_bound`, `combine_iter_bound` — bridges from per-index
+  bounds to the `Array.to_slice` element-bound form expected by
+  `compute_loop2/3`'s precondition.
+* `List.toChunksExact_{fst_length, chunk_length_eq, snd_length}` — facts
+  about Aeneas's `List.toChunksExact` chunker, lifted out of the Aeneas
+  `Slice.chunks_exact` postcondition.
+* `chunks_exact_spec` — `@[step]`-tagged WP spec for `Slice.chunks_exact`,
+  exposing `iter.chunks.length`, `iter.remainder.length`, and the
+  per-chunk length equality (the latter is what lets `step` discharge the
+  `hcl` precondition of the inner-loop wrappers automatically).
+* `U32X4_rem_assign_value_spec` — value-tracking `rem_assign` spec
+  (each element of the result equals `v[i] % m`).
+* `U32X4_mul_assign_spec`, `U32X4_add_assign_spec`, `U32X4_from_spec`,
+  `slice_iter_spec` — value-tracking specs for the other primitives.
+
+## Why a separate `BaseSpecs` sub-namespace
+
+`PanicFreedom.lean` independently declares `slice_iter_spec`, `MOD`,
+`CHUNK_SIZE`, `U32X4.allLt`, `U32X4_rem_assign_spec`, etc., but with
+**bounds-only** postconditions — strong enough for panic-freedom, not strong
+enough for value tracking. The two sets of names would collide at top
+level, so this file's contents live under `Adler.BaseSpecs`. Files that need
+the value-tracking versions `open BaseSpecs`; files that need only
+panic-freedom (`PanicFreedom`) get the bounds-only `Adler.*` versions
+directly. The build aggregates both via `Adler.lean`. -/
 
 namespace Adler
 namespace BaseSpecs
@@ -141,8 +165,12 @@ theorem chunks_exact_spec {T : Type} (s : Slice T) (chunk_size : Std.Usize)
     have := List.toChunksExact_chunk_length_eq hn s.val c' hc'
     simp [← heq, this]
 
-/-- `U32X4.rem_assign` by positive m: result element-wise = original % m.
-    Renamed to avoid conflict with PanicFreedom's bounds-only version. -/
+/-- `U32X4.rem_assign` by positive `m`: result is element-wise `original % m`.
+
+    Value-tracking variant of PanicFreedom's bounds-only `U32X4_rem_assign_spec`
+    (which only states `allLt v' m.val`). The two share a namespace once both
+    files are imported, so this one is renamed to coexist; `Adler.Correctness`
+    dispatches it via `step with U32X4_rem_assign_value_spec`. -/
 @[step]
 theorem U32X4_rem_assign_value_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val) :
     algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign v m ⦃ v' =>
