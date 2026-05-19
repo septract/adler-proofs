@@ -13,6 +13,7 @@ spec exposes exact values so that the `step` tactic, when used in correctness
 proofs, leaves enough information to chain through algebraic identities. -/
 
 namespace Adler
+namespace BaseSpecs
 
 open Aeneas Aeneas.Std Result
 
@@ -140,9 +141,10 @@ theorem chunks_exact_spec {T : Type} (s : Slice T) (chunk_size : Std.Usize)
     have := List.toChunksExact_chunk_length_eq hn s.val c' hc'
     simp [← heq, this]
 
-/-- `U32X4.rem_assign` by positive m: result element-wise = original % m. -/
+/-- `U32X4.rem_assign` by positive m: result element-wise = original % m.
+    Renamed to avoid conflict with PanicFreedom's bounds-only version. -/
 @[step]
-theorem U32X4_rem_assign_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val) :
+theorem U32X4_rem_assign_value_spec (v : algo.U32X4) (m : Std.U32) (hm : 0 < m.val) :
     algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign v m ⦃ v' =>
       (v'.val[0]!).val = (v.val[0]!).val % m.val ∧
       (v'.val[1]!).val = (v.val[1]!).val % m.val ∧
@@ -316,4 +318,5 @@ theorem U32X4_from_spec (bytes : Slice Std.U8) (hlen : bytes.val.length = 4) :
   exact ⟨u32_of_u8_setWidth_val _, u32_of_u8_setWidth_val _,
          u32_of_u8_setWidth_val _, u32_of_u8_setWidth_val _⟩
 
+end BaseSpecs
 end Adler

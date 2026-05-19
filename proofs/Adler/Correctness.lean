@@ -33,6 +33,7 @@ shared with `PanicFreedom.lean`. -/
 namespace Adler
 
 open Aeneas Aeneas.Std Result
+open BaseSpecs
 open algo.Adler32 (compute compute_loop0 compute_loop0_loop0 compute_loop1
                    compute_loop2 compute_loop3 compute_loop4)
 

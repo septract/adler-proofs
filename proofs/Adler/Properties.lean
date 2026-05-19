@@ -88,8 +88,6 @@ theorem compute_loop4_done (iter : core.slice.iter.Iter Std.U8)
     (h : iter.i ≥ iter.slice.val.length) (a b : Std.U32) :
     compute_loop4 iter a b = ok (a, b) := by
   unfold algo.Adler32.compute_loop4
-  unfold loop
-  unfold algo.Adler32.compute_loop4.body
   simp [core.slice.iter.IteratorSliceIter.next, show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h]
 
 /-- `compute_loop3` on an empty iter returns `b` unchanged. -/
@@ -97,8 +95,6 @@ theorem compute_loop3_done (iter : core.slice.iter.Iter Std.U32)
     (h : iter.i ≥ iter.slice.val.length) (b : Std.U32) :
     compute_loop3 iter b = ok b := by
   unfold algo.Adler32.compute_loop3
-  unfold loop
-  unfold algo.Adler32.compute_loop3.body
   simp [core.slice.iter.IteratorSliceIter.next, show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h]
 
 /-- `compute_loop2` on an empty iter returns `a` unchanged. -/
@@ -106,8 +102,6 @@ theorem compute_loop2_done (iter : core.slice.iter.Iter Std.U32)
     (h : iter.i ≥ iter.slice.val.length) (a : Std.U32) :
     compute_loop2 iter a = ok a := by
   unfold algo.Adler32.compute_loop2
-  unfold loop
-  unfold algo.Adler32.compute_loop2.body
   simp [core.slice.iter.IteratorSliceIter.next, show ¬ iter.i < iter.slice.val.length from Nat.not_lt.mpr h]
 
 /-- `compute_loop1` on an empty chunks-iter returns its `(a_vec, b_vec)` unchanged. -/
@@ -115,8 +109,6 @@ theorem compute_loop1_done (iter : core.slice.iter.ChunksExact Std.U8)
     (h : iter.chunks = []) (a_vec b_vec : algo.U32X4) :
     compute_loop1 iter a_vec b_vec = ok (a_vec, b_vec) := by
   unfold algo.Adler32.compute_loop1
-  unfold loop
-  unfold algo.Adler32.compute_loop1.body
   simp [core.slice.iter.IteratorChunksExact.next, h]
 
 /-- `compute_loop0_loop0` on an empty chunks-iter returns its `(a_vec, b_vec)` unchanged. -/
@@ -124,8 +116,6 @@ theorem compute_loop0_loop0_done (iter : core.slice.iter.ChunksExact Std.U8)
     (h : iter.chunks = []) (a_vec b_vec : algo.U32X4) :
     compute_loop0_loop0 iter a_vec b_vec = ok (a_vec, b_vec) := by
   unfold algo.Adler32.compute_loop0_loop0
-  unfold loop
-  unfold algo.Adler32.compute_loop0_loop0.body
   simp [core.slice.iter.IteratorChunksExact.next, h]
 
 /-- `compute_loop0` on an empty chunks-iter returns its `(b, a_vec, b_vec)` unchanged. -/
@@ -133,8 +123,6 @@ theorem compute_loop0_done (i : Std.Usize) (iter : core.slice.iter.ChunksExact S
     (h : iter.chunks = []) (a b : Std.U32) (a_vec b_vec : algo.U32X4) :
     compute_loop0 i iter a b a_vec b_vec = ok (b, a_vec, b_vec) := by
   unfold algo.Adler32.compute_loop0
-  unfold loop
-  unfold algo.Adler32.compute_loop0.body
   simp [core.slice.iter.IteratorChunksExact.next, h]
 
 /-! ### WP-form `@[step]` variants — let `step*` dispatch on empty-iter base cases. -/
@@ -179,33 +167,103 @@ theorem slice_iter_spec {T : Type} (s : Slice T) :
   simp [WP.spec_ok]
 
 /-- `compute_loop2` over the all-zero 4-element array from index 0: returns `a` unchanged.
-    BROKEN BY MIGRATION: new Aeneas extraction wraps loop bodies with `loop` combinator,
-    so the manual unfold+step approach no longer applies. Needs rewriting via `loop.spec`. -/
+    All four elements are zero, so each iteration adds 0 to the accumulator. -/
 @[step]
 theorem compute_loop2_zero4_iter_spec (a : Std.U32) :
     compute_loop2 (⟨(Array.repeat 4#usize 0#u32).to_slice, 0⟩ : core.slice.iter.Iter Std.U32) a
-      ⦃ r => r = a ⦄ := by sorry
+      ⦃ r => r = a ⦄ := by
+  unfold algo.Adler32.compute_loop2
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice, Array.repeat]
+  step
+  unfold algo.Adler32.compute_loop2
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice]
+  step
+  unfold algo.Adler32.compute_loop2
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice]
+  step
+  unfold algo.Adler32.compute_loop2
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice]
+  step
+  unfold algo.Adler32.compute_loop2
+  simp_all [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice, WP.spec_ok]
+  apply Std.UScalar.eq_of_val_eq; assumption
 
 /-- `compute_loop3` over an array of shape `[0, v1, v2, v3]` from index 0: no panic,
-    given the sum doesn't overflow. BROKEN BY MIGRATION (same as compute_loop2). -/
+    given the sum doesn't overflow. -/
 @[step]
 theorem compute_loop3_set3_iter_spec (b v1 v2 v3 : Std.U32)
     (hb : b.val + v1.val + v2.val + v3.val ≤ Std.U32.max) :
     compute_loop3
         (⟨(((((Array.repeat 4#usize 0#u32).set 1#usize v1).set 2#usize v2).set 3#usize v3)).to_slice, 0⟩
-          : core.slice.iter.Iter Std.U32) b ⦃ _ => True ⦄ := by sorry
+          : core.slice.iter.Iter Std.U32) b ⦃ _ => True ⦄ := by
+  unfold algo.Adler32.compute_loop3
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice, Array.repeat, Slice.setAtNat]
+  step
+  unfold algo.Adler32.compute_loop3
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice, Slice.setAtNat]
+  step
+  unfold algo.Adler32.compute_loop3
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice, Slice.setAtNat]
+  step
+  unfold algo.Adler32.compute_loop3
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice, Slice.setAtNat]
+  step
+  unfold algo.Adler32.compute_loop3
+  simp [core.slice.iter.IteratorSliceIter.next, Slice.len, Array.to_slice, WP.spec_ok]
 
-/-- `rem_assign` on the 4-element zero array, mod 65521. BROKEN BY MIGRATION. -/
+/-- `rem_assign` on the 4-element zero array, mod 65521. Each 0 % 65521 = 0. -/
 @[step]
 theorem rem_assign_zero4_MOD :
     algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign
-      (Array.repeat 4#usize 0#u32) 65521#u32 ⦃ r => r = Array.repeat 4#usize 0#u32 ⦄ := by sorry
+      (Array.repeat 4#usize 0#u32) 65521#u32 ⦃ r => r = Array.repeat 4#usize 0#u32 ⦄ := by
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign
+  simp [Array.to_slice_mut, core.slice.Slice.iter_mut, lift]
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len, Array.to_slice, Array.repeat]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithRemAssignU32.rem_assign_loop
+  simp_all [core.slice.iter.IteratorIterMut.next, Slice.len, WP.spec_ok, Slice.setAtNat,
+            Array.from_slice]
+  apply Subtype.ext
+  show [_, _, _, _] = [_, _, _, _]
+  simp only [List.cons_eq_cons, and_true]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> (apply Std.UScalar.eq_of_val_eq; assumption)
 
-/-- `mul_assign` on the 4-element zero array, times 4. BROKEN BY MIGRATION. -/
+/-- `mul_assign` on the 4-element zero array, times 4. Each 0 * 4 = 0. -/
 @[step]
 theorem mul_assign_zero4_4 :
     algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign
-      (Array.repeat 4#usize 0#u32) 4#u32 ⦃ r => r = Array.repeat 4#usize 0#u32 ⦄ := by sorry
+      (Array.repeat 4#usize 0#u32) 4#u32 ⦃ r => r = Array.repeat 4#usize 0#u32 ⦄ := by
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign
+  simp [Array.to_slice_mut, core.slice.Slice.iter_mut, lift]
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len, Array.to_slice, Array.repeat]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp [core.slice.iter.IteratorIterMut.next, Slice.len]
+  step
+  unfold algo.U32X4.Insts.CoreOpsArithMulAssignU32.mul_assign_loop
+  simp_all [core.slice.iter.IteratorIterMut.next, Slice.len, WP.spec_ok, Slice.setAtNat,
+            Array.from_slice]
+  apply Subtype.ext
+  show [_, _, _, _] = [_, _, _, _]
+  simp only [List.cons_eq_cons, and_true]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> (apply Std.UScalar.eq_of_val_eq; assumption)
 
 /-- `chunks_exact` on an empty slice with positive chunk size returns an iterator
     over an empty chunks list and empty remainder. -/
