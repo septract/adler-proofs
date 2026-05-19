@@ -2843,7 +2843,88 @@ theorem compute_val_correct (self : Adler32) (bytes : Slice Std.U8) :
   have h_b3_eq : b3.val = (outer_res.1 +
       (remainder_chunk.val.map (fun (b : Std.U8) => b.val)).length * self.a.val) % MOD := by
     rw [b3_post, h_foldl_iter_to_outer, h_rc_len_val, ← h_rc_map_len]
-  sorry
+  -- Lemma: a_vec1[i].val % MOD = vec_mod inner_p.1 ⟨i, _⟩
+  have h_a1_vec_mod : ∀ (i : Fin 4),
+      (a_vec1.val[i.val]!).val % MOD = vec_mod inner_p.1 i := by
+    intro i
+    unfold vec_mod
+    rw [← h_a_vec1_p]
+    rfl
+  have h_b1_vec_mod : ∀ (i : Fin 4),
+      (b_vec1.val[i.val]!).val % MOD = vec_mod inner_p.2 i := by
+    intro i
+    unfold vec_mod
+    rw [← h_b_vec1_p]
+    rfl
+  -- And the `[i]` (no `!`) form too — derived by combining with h_bvN_eN
+  have ha1_0 : (a_vec1.val[0]).val % 65521 = vec_mod inner_p.1 ⟨0, by simp⟩ := by
+    have h := h_a1_vec_mod ⟨0, by simp⟩
+    rw [h_av1_e0] at h; exact h
+  have ha1_1 : (a_vec1.val[1]).val % 65521 = vec_mod inner_p.1 ⟨1, by simp⟩ := by
+    have h := h_a1_vec_mod ⟨1, by simp⟩
+    rw [h_av1_e1] at h; exact h
+  have ha1_2 : (a_vec1.val[2]).val % 65521 = vec_mod inner_p.1 ⟨2, by simp⟩ := by
+    have h := h_a1_vec_mod ⟨2, by simp⟩
+    rw [h_av1_e2] at h; exact h
+  have ha1_3 : (a_vec1.val[3]).val % 65521 = vec_mod inner_p.1 ⟨3, by simp⟩ := by
+    have h := h_a1_vec_mod ⟨3, by simp⟩
+    rw [h_av1_e3] at h; exact h
+  have hb1_0 : (b_vec1.val[0]).val % 65521 = vec_mod inner_p.2 ⟨0, by simp⟩ := by
+    have h := h_b1_vec_mod ⟨0, by simp⟩
+    rw [h_bv1_e0] at h; exact h
+  have hb1_1 : (b_vec1.val[1]).val % 65521 = vec_mod inner_p.2 ⟨1, by simp⟩ := by
+    have h := h_b1_vec_mod ⟨1, by simp⟩
+    rw [h_bv1_e1] at h; exact h
+  have hb1_2 : (b_vec1.val[2]).val % 65521 = vec_mod inner_p.2 ⟨2, by simp⟩ := by
+    have h := h_b1_vec_mod ⟨2, by simp⟩
+    rw [h_bv1_e2] at h; exact h
+  have hb1_3 : (b_vec1.val[3]).val % 65521 = vec_mod inner_p.2 ⟨3, by simp⟩ := by
+    have h := h_b1_vec_mod ⟨3, by simp⟩
+    rw [h_bv1_e3] at h; exact h
+  -- b4.val = b3.val + bv0 + bv1 + bv2 + bv3
+  have h_b4_eq : b4.val = (outer_res.1 +
+      (remainder_chunk.val.map (fun (b : Std.U8) => b.val)).length * self.a.val) % MOD +
+      vec_mod inner_p.2 ⟨0, by simp⟩ * 4 +
+      (vec_mod inner_p.2 ⟨1, by simp⟩ * 4 + (MOD - vec_mod inner_p.1 ⟨1, by simp⟩)) +
+      (vec_mod inner_p.2 ⟨2, by simp⟩ * 4 + (MOD - vec_mod inner_p.1 ⟨2, by simp⟩) * 2) +
+      (vec_mod inner_p.2 ⟨3, by simp⟩ * 4 + (MOD - vec_mod inner_p.1 ⟨3, by simp⟩) * 3) := by
+    -- Destruct b_vec3.val = [v0, v1, v2, v3]
+    obtain ⟨v0, v1, v2, v3, h_bv3⟩ : ∃ v0 v1 v2 v3, b_vec3.val = [v0, v1, v2, v3] := by
+      match b_vec3.val, h_bv3_len with
+      | [a, b, c, d], _ => exact ⟨a, b, c, d, rfl⟩
+    -- v0.val = b_vec3[0].val = b_vec1[0].val % 65521 * 4
+    have h_v0_val : v0.val = (b_vec1.val[0]'(by omega)).val % MOD * 4 := by
+      have h := b_vec3_post1
+      simp [h_bv3] at h
+      exact h
+    rw [b4_post, h_foldl_iter_to_outer, h_rc_len_val, ← h_rc_map_len, h_bv3]
+    simp only [List.map_cons, List.map_nil, List.set, List.sum_cons, List.sum_nil]
+    rw [h_v0_val, hb1_0, hb1_1, hb1_2, hb1_3, ha1_1, ha1_2, ha1_3]
+    ring
+  -- Bridge lengths: (remainder_chunk.val.map ·.val).length = rem_chunk_drop.length
+  have h_rclen_eq : (remainder_chunk.val.map (fun (b : Std.U8) => b.val)).length =
+      rem_chunk_drop.length := by rw [h_rem_chunk_eq]
+  -- Build (a6.val, b5.val) = foldl trailing_step (a', b'') rem_drop
+  have h_subst : (a6.val, b5.val) =
+      List.foldl trailing_step (a5.val, b4.val) rem_drop := by
+    rw [h_a6_b5_eq, h_remainder_eq']
+  have h_subst2 : (a6.val, b5.val) =
+      List.foldl trailing_step
+        (self.a.val + vec_mod inner_p.1 ⟨0, by simp⟩ + vec_mod inner_p.1 ⟨1, by simp⟩ +
+          vec_mod inner_p.1 ⟨2, by simp⟩ + vec_mod inner_p.1 ⟨3, by simp⟩,
+          (outer_res.1 + rem_chunk_drop.length * self.a.val) % MOD +
+          vec_mod inner_p.2 ⟨0, by simp⟩ * 4 +
+          (vec_mod inner_p.2 ⟨1, by simp⟩ * 4 + (MOD - vec_mod inner_p.1 ⟨1, by simp⟩)) +
+          (vec_mod inner_p.2 ⟨2, by simp⟩ * 4 + (MOD - vec_mod inner_p.1 ⟨2, by simp⟩) * 2) +
+          (vec_mod inner_p.2 ⟨3, by simp⟩ * 4 + (MOD - vec_mod inner_p.1 ⟨3, by simp⟩) * 3))
+        rem_drop := by
+    rw [h_subst, h_a5_eq, h_b4_eq, h_rclen_eq]
+  -- Extract .1 and .2 from the pair equality
+  refine ⟨?_, ?_⟩
+  · have : a6.val = _ := (Prod.mk.injEq _ _ _ _).mp h_subst2 |>.1
+    rw [this]
+  · have : b5.val = _ := (Prod.mk.injEq _ _ _ _).mp h_subst2 |>.2
+    rw [this]
 
 set_option maxHeartbeats 4000000 in
 theorem compute_refines_compute_pure (self : Adler32) (bytes : Slice Std.U8) :
