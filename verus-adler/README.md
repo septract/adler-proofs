@@ -60,7 +60,7 @@ Each is marked in source with a `// DEVIATION:` comment.
   4-iter folds, and scalar-tail loop. The 4.29 G upper bound on `b_vec[j]`
   during the chunked inner loop (tightest spot in the whole proof — value is
   4,294,733,753 against u32::MAX = 4,294,967,295) verifies.
-- [~] Milestone 3: functional correctness — **Theorem 2 done; Theorem 1 open**.
+- [x] Milestone 3: **functional correctness COMPLETE** — `(final(self).a, final(self).b) == adler_spec((old.a, old.b), bytes@)` proved end-to-end. 253 verified, 0 errors, 0 sorrys, 0 `external_body`/`assume` cheats.
   - [x] `Adler32::wf()` predicate (`a, b < MOD`).
   - [x] `wf()` preserved by `compute` and `write_slice` (falls out of the
     final `(a % MOD) as u16` cast plus panic freedom).
@@ -100,10 +100,18 @@ Each is marked in source with a `// DEVIATION:` comment.
       `lemma_mod_add_eq_helper`, `rhs_mod_chain_helper`, `h_id_mod_helper`,
       `h_id_mod_helper_via_inner_main`, `cancel_add_mod_int` — most use
       vstd's `lemma_add_mod_noop` / `lemma_mul_mod_noop_right` / `lemma_mod_bound`
-  - [ ] **Theorem 1 (refinement)**: `compute` matches `compute_pure`.
-    Architecture is in place: `compute`'s `ensures` clause shows where the
-    statement goes; the proof requires ghost-mirroring each phase of
-    `compute_pure` through `compute`'s existing loop invariants. The
-    panic-freedom invariants form a substrate to build on. Once done,
-    composing with Theorem 2 yields full correctness. Substantial work
-    remaining — comparable to the second half of Lean's `Correctness.lean`.
+  - [x] **Theorem 1 (refinement)**: `compute` matches `compute_pure`.
+    Done via ghost-mirroring each phase of `compute_pure` through
+    `compute`'s loop invariants:
+    - Outer chunk loop tracks `outer_state_at(ci)` via `outer_state_at_step`.
+    - Inner-of-outer loop tracks `inner_state_at(bj)` over `outer_chunks_g[ci]`.
+    - Remainder chunk loop similarly tracks `inner_state_at(bj)` over `rem_chunk_g`.
+    - Combine block per-step tracks `b_vec.0[j]` against `bv_post*` plus
+      a-loop / b-loop accumulator tracking.
+    - Scalar tail loop tracks `trailing_state_at(i - n_aligned)`.
+    - Final mod-cast ties to `compute_pure` result.
+    Key infrastructure: `closed spec fn` wrappers (`outer_state_at`,
+    `inner_state_at`, `trailing_state_at`) with zero/step/full unfold lemmas
+    to hide recursive spec functions from SMT and prevent budget exhaustion.
+    `#[verifier::rlimit(600)] #[verifier::spinoff_prover] #[verifier::loop_isolation(false)]`
+    on `compute`.
