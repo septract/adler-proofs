@@ -1633,6 +1633,18 @@ pub proof fn outer_state_at_zero(
     assert(outer_chunks.take(0) =~= Seq::<Seq<nat>>::empty());
 }
 
+/// outer_state_at full unfold: at k = outer_chunks.len(), equals outer_loop on full chunks.
+pub proof fn outer_state_at_full(
+    a: nat, b0: nat, av0: Seq<nat>, bv0: Seq<nat>,
+    outer_chunks: Seq<Seq<nat>>
+)
+    ensures outer_state_at(a, b0, av0, bv0, outer_chunks, outer_chunks.len() as int)
+            == outer_loop(a, (b0, av0, bv0), outer_chunks),
+{
+    reveal(outer_state_at);
+    assert(outer_chunks.take(outer_chunks.len() as int) =~= outer_chunks);
+}
+
 /// Step: outer_state_at(k+1) == outer_step(a, outer_state_at(k), outer_chunks[k]).
 pub proof fn outer_state_at_step(
     a: nat, b0: nat, av0: Seq<nat>, bv0: Seq<nat>,

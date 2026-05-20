@@ -18,8 +18,10 @@ use crate::spec::{
     outer_step, outer_loop, trailing_step, trailing_loop, combine, vec_mod,
     chunks_of, chunks_of_chunks_len, chunks_of_flatten, chunks_of_len,
     chunks_of_index, inner_loop_len4, inner_loop_chunks_len4, outer_loop_len4,
-    outer_state_at, outer_state_at_zero, outer_state_at_step,
+    outer_state_at, outer_state_at_zero, outer_state_at_step, outer_state_at_full,
     inner_state_at, inner_state_at_zero, inner_state_at_step, inner_state_at_full,
+    trailing_state_at, trailing_state_at_zero, trailing_state_at_step,
+    trailing_state_at_full,
 };
 use vstd::arithmetic::div_mod::lemma_mod_bound;
 
@@ -780,6 +782,14 @@ impl Adler32 {
         assert((4 * (4 + 7)) * (MOD as int) / 2 == 22 * (MOD as int)) by (nonlinear_arith);
         assert((b as int) <= 23 * (MOD as int) - 1);
         assert(b <= B_BOUND_IN);
+        proof {
+            // remainder_g.len() == bytes.len() - n_aligned.
+            assert(remainder_g == raw.skip(main_len_g as int));
+            assert(raw.len() == bytes.len());
+            assert(remainder_g.len() == bytes.len() - main_len_g);
+            assert(main_len_g == n_aligned as nat);
+            trailing_state_at_zero(a4_g, b4_g, remainder_g);
+        }
         for i in n_aligned..bytes.len()
             invariant
                 bytes.len() - n_aligned <= 3,
@@ -787,6 +797,11 @@ impl Adler32 {
                 i <= bytes.len(),
                 (a as int) <= (A_BOUND_IN as int) + (i - n_aligned) * 256,
                 (b as int) <= (B_BOUND_IN as int) + (i - n_aligned) * (A_BOUND_MAX as int),
+                // Theorem 1 invariants:
+                main_len_g == n_aligned as nat,
+                remainder_g.len() == bytes.len() - n_aligned,
+                (a as nat, b as nat)
+                    == trailing_state_at(a4_g, b4_g, remainder_g, (i - n_aligned) as int),
         {
             // Inside the body, i < bytes.len(), so i - n_aligned ≤ bytes.len() - n_aligned - 1 ≤ 2.
             assert(i - n_aligned <= 2);
@@ -811,14 +826,71 @@ impl Adler32 {
             ;
             assert((b as int) + (a as int) < 0x1_0000_0000);
             b += a;
+            // Spec advance: trailing_state_at((i - n_aligned) + 1) ==
+            //   trailing_step(trailing_state_at(i - n_aligned), remainder_g[i - n_aligned])
+            proof {
+                trailing_state_at_step(a4_g, b4_g, remainder_g, (i - n_aligned) as int);
+                // Need remainder_g[i - n_aligned] == bytes[i] as nat.
+                // remainder_g = raw.skip(main_len_g); raw[k] = bytes[k] as nat
+                // remainder_g[i - n_aligned] = raw[main_len_g + (i - n_aligned)] = bytes[main_len_g + i - n_aligned] as nat
+                // main_len_g == n_aligned. So = bytes[n_aligned + i - n_aligned] as nat = bytes[i] as nat.
+                assert(remainder_g[(i - n_aligned) as int] == bytes[i as int] as nat);
+                assert((i - n_aligned) + 1 == ((i + 1) - n_aligned));
+            }
             // Inductive: post b ≤ B_BOUND_IN + (i - n_aligned + 1) * A_BOUND_MAX.
             assert((i - n_aligned + 1) * (A_BOUND_MAX as int)
                    == (i - n_aligned) * (A_BOUND_MAX as int) + (A_BOUND_MAX as int))
                 by (nonlinear_arith);
         }
 
+        // After tail loop, (a, b) match trailing_loop on full remainder.
+        proof {
+            // i == bytes.len() at exit; (i - n_aligned) == remainder_g.len()
+            trailing_state_at_full(a4_g, b4_g, remainder_g);
+            assert((a as nat, b as nat) == trailing_loop((a4_g, b4_g), remainder_g));
+        }
         self.a = (a % MOD) as u16;
         self.b = (b % MOD) as u16;
+        // Conclude the postcondition: (self.a, self.b) == compute_pure((a_init, b_init), bytes@).
+        proof {
+            // Re-establish outer_chunks_g.len() == n_chunks for the final connection.
+            lemma_mod_bound(main_len_g as int, chunk_size() as int);
+            assert(chunk_rem_g <= main_len_g) by (nonlinear_arith)
+                requires chunk_rem_g == main_len_g % chunk_size(), chunk_size() > 0,;
+            assert(chunked_g.len() == chunked_len_g);
+            assert(chunked_len_g % chunk_size() == 0) by (nonlinear_arith)
+                requires
+                    chunked_len_g + chunk_rem_g == main_len_g,
+                    chunk_rem_g == main_len_g % chunk_size(),
+                    chunk_size() > 0,
+            ;
+            chunks_of_len(chunked_g, chunk_size());
+            assert(outer_chunks_g.len() == chunked_g.len() / chunk_size());
+            assert(chunked_len_g == (n_chunks as nat) * (CHUNK_SIZE as nat)) by (nonlinear_arith)
+                requires
+                    chunked_len_g == chunk_end as nat,
+                    n_chunks * CHUNK_SIZE == chunk_end,
+            ;
+            assert(chunked_len_g / chunk_size() == n_chunks as nat) by (nonlinear_arith)
+                requires
+                    chunked_len_g == (n_chunks as nat) * (CHUNK_SIZE as nat),
+                    chunk_size() == CHUNK_SIZE as nat,
+                    CHUNK_SIZE > 0,
+            ;
+            assert(outer_chunks_g.len() == n_chunks as nat);
+            // outer_state_final == outer_loop(a_init, (b_init, av0_g, bv0_g), outer_chunks_g)
+            outer_state_at_full(a_init, b_init, av0_g, bv0_g, outer_chunks_g);
+            assert(outer_state_final == outer_loop(a_init, (b_init, av0_g, bv0_g), outer_chunks_g));
+            // Connect to compute_pure.
+            let cp = compute_pure((a_init, b_init), bytes@);
+            let (a5_g, b5_g) = trailing_loop((a4_g, b4_g), remainder_g);
+            assert(a as nat == a5_g);
+            assert(b as nat == b5_g);
+            assert(MOD as nat == adler_mod());
+            assert(self.a as nat == (a % MOD) as nat);
+            assert(self.b as nat == (b % MOD) as nat);
+            assert(cp == (a5_g % adler_mod(), b5_g % adler_mod()));
+        }
     }
 }
 
