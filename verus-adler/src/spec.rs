@@ -2546,41 +2546,24 @@ proof fn h_id_mod_helper_via_inner_main(
     h_id_mod_helper(av3, bv3, av, bv, lw_0, lw_1, lw_2, lw_3, la_1, la_2, la_3, w);
 }
 
-// TODO Milestone 3: the two theorems below are unproven. We deliberately
-// do *not* declare them with `#[verifier::external_body]` (which would silently
-// assume them) — instead, they're documented here so the proof scaffolding
-// is visible and the gap is clear.
+// ============================================================================
+// THEOREM 2 (compute_pure_eq_spec) IS NOW PROVED ABOVE.
 //
-// ## Theorem 1 (refinement): `compute` produces what `compute_pure` says.
+// Theorem 1 (compute_refines_compute_pure) remains: connecting the imperative
+// `compute` function in algo.rs to the pure `compute_pure` model. Requires
+// tracking compute_pure phase-by-phase through compute's loop invariants.
+// ============================================================================
+//
+// ## Theorem 1 (refinement) — STILL OPEN.
 //
 //   `(self.a, self.b) == compute_pure((old(self).a, old(self).b), bytes@)`
 //   when `old(self).wf()`.
 //
 // Strategy: introduce a ghost variable mirroring each phase of `compute_pure`
 // (post-outer-loop, post-remainder, post-vec_mod, post-combine, post-trailing),
-// and assert equality after each section of `compute`. ~150-250 lines of
-// invariants in `compute`, modeled after Lean's `compute_refines_compute_pure`.
+// and assert equality after each section of `compute`'s loop invariants.
 //
-// ## Theorem 2 (algebraic equivalence): `compute_pure == adler_spec`.
-//
-//   `compute_pure(init, bytes) == adler_spec(init, bytes)`
-//   when `init.0 < adler_mod() && init.1 < adler_mod()`.
-//
-// This is the algebraic content. Proof chain (each item ≈ 30-80 lines of Verus):
-//   1. `adler_run_eq_imp_mod` (Lean line 209+): `adler_run` equals the no-mod
-//      imperative loop, reduced mod MOD componentwise.
-//   2. `inner_loop_lane_eq` (Lean 300+): vectorized inner loop's lane sums.
-//   3. `flat_weighted_sum_eq_lanes` (Lean 393+): the vector→scalar combination
-//      identity — the heart of the proof.
-//   4. `combine_b_correct` (Lean 499+): the per-lane adjustment formula
-//      with the `(MOD - av[i]) * i` terms.
-//   5. `outer_loop_collapse` (Lean 846+): chunked outer loop folds to the
-//      byte-at-a-time spec modulo MOD.
-//   6. `compute_pure_tail_correct` (Lean 749+): remainder + combine + scalar
-//      tail.
-//   7. Assembly into `compute_pure_eq_spec`.
-//
-// Each of these has an analog in `proofs/Adler/Correctness.lean` with a
-// fully-developed Lean proof; porting to Verus is mechanical-but-voluminous.
+// ## Theorem 2 (algebraic) — DONE.
+// See `compute_pure_eq_spec` above.
 
 } // verus!
