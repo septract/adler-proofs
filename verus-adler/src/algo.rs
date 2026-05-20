@@ -593,10 +593,67 @@ impl Adler32 {
                 remainder_chunk_len < 22208,
                 a <= 65535,
         ;
+        // At end of remainder loop: a_vec, b_vec match inner_loop on rem_chunk_g.
+        let ghost post_rem_state = inner_loop((av_in_rem, bv_in_rem), rem_chunk_g);
+        proof {
+            // n_inner_remainder * 4 == rem_chunk_g.len()
+            assert(rem_chunk_g.len() == remainder_chunk_len as nat);
+            // remainder_chunk_len % 4 == 0 (chunked_len_g % 4 == 0, main_len_g % 4 == 0)
+            assert(chunked_len_g % 4 == 0) by (nonlinear_arith)
+                requires
+                    chunked_len_g + chunk_rem_g == main_len_g,
+                    chunk_rem_g == main_len_g % chunk_size(),
+                    main_len_g % 4 == 0,
+                    chunk_size() == 5552 * 4,
+                    chunk_size() > 0,
+            ;
+            // n_aligned % 4 == 0 and chunk_end % 4 == 0 imply remainder_chunk_len % 4 == 0.
+            assert(chunk_end % 4 == 0) by (nonlinear_arith)
+                requires chunk_end % CHUNK_SIZE == 0, CHUNK_SIZE == 5552 * 4,;
+            assert(remainder_chunk_len % 4 == 0) by (nonlinear_arith)
+                requires
+                    remainder_chunk_len == n_aligned - chunk_end,
+                    n_aligned % 4 == 0,
+                    chunk_end % 4 == 0,
+                    chunk_end <= n_aligned,
+            ;
+            assert(n_inner_remainder * 4 == remainder_chunk_len) by (nonlinear_arith)
+                requires
+                    n_inner_remainder == remainder_chunk_len / 4,
+                    remainder_chunk_len % 4 == 0,
+            ;
+            inner_state_at_full(av_in_rem, bv_in_rem, rem_chunk_g, n_inner_remainder as nat);
+            assert(inner_state_at(av_in_rem, bv_in_rem, rem_chunk_g, n_inner_remainder as nat)
+                   == post_rem_state);
+            // So a_vec.0[j] as nat == post_rem_state.0[j], b_vec.0[j] as nat == post_rem_state.1[j].
+            inner_loop_len4((av_in_rem, bv_in_rem), rem_chunk_g);
+            assert(post_rem_state.0.len() == 4);
+            assert(post_rem_state.1.len() == 4);
+        }
+        // Snapshot b before the post-rem updates for tracking spec.
+        let ghost b_before_rem_post: nat = b as nat;
         b += remainder_chunk_len as u32 * a;
         a_vec.rem_assign(MOD);                // DEVIATION
         b_vec.rem_assign(MOD);                // DEVIATION
         b %= MOD;
+        // Now: a_vec, b_vec match (vec_mod(post_rem_state.0), vec_mod(post_rem_state.1))
+        //        which are the av3, bv3 of compute_pure.
+        // And b == (b_before_rem_post + remainder_chunk_len * a_init) % MOD
+        //        which is b2 of compute_pure.
+        let ghost av3_g: Seq<nat> = vec_mod(post_rem_state.0);
+        let ghost bv3_g: Seq<nat> = vec_mod(post_rem_state.1);
+        let ghost b2_g: nat = (b_before_rem_post + (remainder_chunk_len as nat) * a_init) % adler_mod();
+        proof {
+            assert(MOD as nat == adler_mod());
+            assert(av3_g.len() == 4);
+            assert(bv3_g.len() == 4);
+            // rem_assign mod values:
+            assert(forall|j: int| 0 <= j < 4 ==> a_vec.0[j] as nat == av3_g[j]);
+            assert(forall|j: int| 0 <= j < 4 ==> b_vec.0[j] as nat == bv3_g[j]);
+            // b: same chain as outer-body's b proof
+            assert(a as nat == a_init);
+            assert(b as nat == b2_g);
+        }
 
         // Post-state for combine: a ≤ 65535, b < MOD, a_vec.0[j] < MOD, b_vec.0[j] < MOD.
         // combine the sub-sum results into the main sum
@@ -607,24 +664,63 @@ impl Adler32 {
         b_vec.0[1] += MOD - a_vec.0[1];
         b_vec.0[2] += (MOD - a_vec.0[2]) * 2;
         b_vec.0[3] += (MOD - a_vec.0[3]) * 3;
+        // After these modifications: b_vec.0[j] matches compute_pure's combine bv_j values.
+        // bv0 = 4 * bv3_g[0]
+        // bv1 = 4 * bv3_g[1] + (MOD - av3_g[1])
+        // bv2 = 4 * bv3_g[2] + (MOD - av3_g[2]) * 2
+        // bv3 = 4 * bv3_g[3] + (MOD - av3_g[3]) * 3
+        proof {
+            assert(av3_g[1] < adler_mod());
+            assert(av3_g[2] < adler_mod());
+            assert(av3_g[3] < adler_mod());
+            // a_vec.0[j] == av3_g[j] (from above invariants); MOD - a_vec.0[1] == MOD - av3_g[1] (nat).
+            assert(a_vec.0[1 as int] as nat == av3_g[1]);
+            assert(a_vec.0[2 as int] as nat == av3_g[2]);
+            assert(a_vec.0[3 as int] as nat == av3_g[3]);
+            assert(b_vec.0[0 as int] as nat == 4 * bv3_g[0]);
+            assert(b_vec.0[1 as int] as nat == 4 * bv3_g[1] + (adler_mod() - av3_g[1]) as nat);
+            assert(b_vec.0[2 as int] as nat == 4 * bv3_g[2] + ((adler_mod() - av3_g[2]) * 2) as nat);
+            assert(b_vec.0[3 as int] as nat == 4 * bv3_g[3] + ((adler_mod() - av3_g[3]) * 3) as nat);
+        }
         // Now bound a += a_vec.0[i] and b += b_vec.0[i] in the 4-lane folds.
         // DEVIATION: original used `for &av in a_vec.0.iter()`/`b_vec.0.iter()`.
         // Verus doesn't yet specify `[u32; 4]::iter()`, so index by hand.
+        // a starts here at a_init (Theorem 1 invariant). Track partial sum.
+        let ghost a_at_loop_entry: nat = a as nat;
+        proof { assert(a_at_loop_entry == a_init); }
         for i in 0..4usize
             invariant
                 a as int <= 65535 + i * (MOD as int),
                 forall|j: int| 0 <= j < 4 ==> #[trigger] a_vec.0[j] < MOD,
+                // Theorem 1 invariants:
+                a_at_loop_entry == a_init,
+                forall|j: int| 0 <= j < 4 ==> #[trigger] a_vec.0[j] as nat == av3_g[j],
+                a as nat == a_at_loop_entry
+                    + (if i >= 1 { av3_g[0] } else { 0nat })
+                    + (if i >= 2 { av3_g[1] } else { 0nat })
+                    + (if i >= 3 { av3_g[2] } else { 0nat })
+                    + (if i >= 4 { av3_g[3] } else { 0nat }),
         {
             assert(a_vec.0[i as int] < MOD);
             assert((i + 1) * (MOD as int) == i * (MOD as int) + (MOD as int))
                 by (nonlinear_arith);
             a += a_vec.0[i];
         }
+        // After loop: a == a_init + av3_g[0] + av3_g[1] + av3_g[2] + av3_g[3]
+        let ghost a4_g: nat = a_init + av3_g[0] + av3_g[1] + av3_g[2] + av3_g[3];
+        proof { assert(a as nat == a4_g); }
         // Now a ≤ 65535 + 4*MOD = 327,619.
         // b_vec[0] < 4*MOD; b_vec[1] < 5*MOD; b_vec[2] < 6*MOD; b_vec[3] < 7*MOD.
         // Sum < 4+5+6+7 = 22, so total += 22*MOD. b < MOD (start)
         // so end b < MOD + 22*MOD = 23*MOD = 1,506,983 < 2^32.
         // The b_vec[i] bound at iter i: < (i + 4) * MOD.
+        // b starts here at b2_g (Theorem 1 invariant). Track partial sum.
+        let ghost b_at_b_loop_entry: nat = b as nat;
+        proof { assert(b_at_b_loop_entry == b2_g); }
+        let ghost bv_post0: nat = 4 * bv3_g[0];
+        let ghost bv_post1: nat = 4 * bv3_g[1] + (adler_mod() - av3_g[1]) as nat;
+        let ghost bv_post2: nat = 4 * bv3_g[2] + ((adler_mod() - av3_g[2]) * 2) as nat;
+        let ghost bv_post3: nat = 4 * bv3_g[3] + ((adler_mod() - av3_g[3]) * 3) as nat;
         for i in 0..4usize
             invariant
                 b as int <= (MOD as int) - 1 + (i * (i + 7)) * (MOD as int) / 2,
@@ -633,18 +729,35 @@ impl Adler32 {
                 (b_vec.0[2] as int) < 6 * (MOD as int),
                 (b_vec.0[3] as int) < 7 * (MOD as int),
                 i <= 4,
+                // Theorem 1 invariants:
+                b_at_b_loop_entry == b2_g,
+                b_vec.0[0] as nat == bv_post0,
+                b_vec.0[1] as nat == bv_post1,
+                b_vec.0[2] as nat == bv_post2,
+                b_vec.0[3] as nat == bv_post3,
+                b as nat == b_at_b_loop_entry
+                    + (if i >= 1 { bv_post0 } else { 0nat })
+                    + (if i >= 2 { bv_post1 } else { 0nat })
+                    + (if i >= 3 { bv_post2 } else { 0nat })
+                    + (if i >= 4 { bv_post3 } else { 0nat }),
         {
-            // b_vec.0[i] < (i+4) * MOD; cap by 7*MOD for the overflow check.
             assert(b_vec.0[i as int] as int <= 7 * (MOD as int));
-            // Need b + b_vec.0[i] < 2^32. Bound: b ≤ (MOD-1) + i*(i+7)/2 * MOD.
-            // At i = 3 (worst): b ≤ MOD - 1 + 15 * MOD = 16*MOD - 1.
-            // + b_vec.0[3] < 7*MOD: total < 23*MOD < 2^32 ✓.
             assert((i * (i + 7)) / 2 <= 15) by (nonlinear_arith) requires i <= 3,;
             assert((b as int) + (b_vec.0[i as int] as int) < 0x1_0000_0000);
             assert(((i + 1) * (i + 8)) * (MOD as int) / 2
                    == (i * (i + 7)) * (MOD as int) / 2 + (i + 4) * (MOD as int))
                 by (nonlinear_arith);
             b += b_vec.0[i];
+        }
+        // After loop: b == b2_g + bv_post0 + bv_post1 + bv_post2 + bv_post3
+        //          == combine(a_init, b2_g, av3_g, bv3_g).1
+        let ghost b4_g: nat = b2_g + bv_post0 + bv_post1 + bv_post2 + bv_post3;
+        proof {
+            assert(b as nat == b4_g);
+            // Verify (a4_g, b4_g) == combine(a_init, b2_g, av3_g, bv3_g)
+            // combine.0 = a + av[0] + av[1] + av[2] + av[3] = a_init + sum(av3_g) = a4_g ✓
+            // combine.1 = b + bv0 + bv1 + bv2 + bv3 = b2_g + bv_post* = b4_g ✓
+            assert(combine(a_init, b2_g, av3_g, bv3_g) == (a4_g, b4_g));
         }
 
         // iterate over the remaining few bytes in serial.

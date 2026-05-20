@@ -1472,6 +1472,58 @@ pub proof fn inner_loop_mod_eq(
     }
 }
 
+/// Closed spec wrapper for `trailing_loop` applied to a prefix.
+pub closed spec fn trailing_state_at(
+    a4: nat, b4: nat, remainder: Seq<nat>, k: int
+) -> (nat, nat) {
+    trailing_loop((a4, b4), remainder.take(k))
+}
+
+pub proof fn trailing_state_at_zero(a4: nat, b4: nat, remainder: Seq<nat>)
+    ensures trailing_state_at(a4, b4, remainder, 0) == (a4, b4),
+{
+    reveal(trailing_state_at);
+    assert(remainder.take(0int) =~= Seq::<nat>::empty());
+}
+
+pub proof fn trailing_state_at_step(
+    a4: nat, b4: nat, remainder: Seq<nat>, k: int
+)
+    requires 0 <= k < remainder.len(),
+    ensures
+        trailing_state_at(a4, b4, remainder, k + 1)
+            == trailing_step(trailing_state_at(a4, b4, remainder, k), remainder[k]),
+    decreases k,
+{
+    reveal(trailing_state_at);
+    let xs_k = remainder.take(k);
+    let xs_k1 = remainder.take(k + 1);
+    let s1 = seq![remainder[k]];
+    assert(xs_k1 =~= xs_k + s1);
+    trailing_loop_append((a4, b4), xs_k, s1);
+    let mid = trailing_loop((a4, b4), xs_k);
+    // trailing_loop(mid, s1):
+    //   s1.len() == 1, so recursion branch:
+    //   = trailing_loop(trailing_step(mid, s1[0]), s1.skip(1))
+    //   = trailing_loop(trailing_step(mid, remainder[k]), empty)
+    //   = trailing_step(mid, remainder[k])
+    assert(s1[0] == remainder[k]);
+    assert(s1.skip(1) =~= Seq::<nat>::empty());
+    assert(trailing_loop(mid, s1)
+            == trailing_loop(trailing_step(mid, remainder[k]), Seq::<nat>::empty()));
+    assert(trailing_loop(trailing_step(mid, remainder[k]), Seq::<nat>::empty())
+            == trailing_step(mid, remainder[k]));
+}
+
+/// trailing_state_at full unfold.
+pub proof fn trailing_state_at_full(a4: nat, b4: nat, remainder: Seq<nat>)
+    ensures trailing_state_at(a4, b4, remainder, remainder.len() as int)
+            == trailing_loop((a4, b4), remainder),
+{
+    reveal(trailing_state_at);
+    assert(remainder.take(remainder.len() as int) =~= remainder);
+}
+
 /// Closed spec wrapper for `inner_loop` applied to a prefix of a chunk.
 /// The argument k says "process the first k 4-byte sub-chunks".
 pub closed spec fn inner_state_at(
