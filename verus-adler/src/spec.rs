@@ -2184,6 +2184,368 @@ pub proof fn compute_pure_eq_spec_short(init: (nat, nat), bytes: Seq<u8>)
     assert(cp.1 == ar.1);
 }
 
+/// **Theorem 2 (full).** `compute_pure` agrees with `adler_spec`.
+/// (Lean: `compute_pure_eq_spec`.)
+pub proof fn compute_pure_eq_spec(init: (nat, nat), bytes: Seq<u8>)
+    requires init.0 < adler_mod(), init.1 < adler_mod(),
+    ensures compute_pure(init, bytes) == adler_spec(init, bytes),
+{
+    let m = adler_mod();
+    let cs = chunk_size();
+    let (a, b) = init;
+    let raw: Seq<nat> = bytes.map_values(|x: u8| x as nat);
+    let trail_len = raw.len() % 4;
+    let main_len = (raw.len() - trail_len) as nat;
+    let main_bytes = raw.take(main_len as int);
+    let remainder = raw.skip(main_len as int);
+    let chunk_rem = main_len % cs;
+    let chunked_len = (main_len - chunk_rem) as nat;
+    let chunked = main_bytes.take(chunked_len as int);
+    let rem_chunk = main_bytes.skip(chunked_len as int);
+    let outer_chunks = chunks_of(chunked, cs);
+    let av0 = Seq::new(4, |i: int| 0nat);
+    let bv0 = Seq::new(4, |i: int| 0nat);
+    // Divisibility facts.
+    assert(main_len % 4 == 0) by (nonlinear_arith)
+        requires main_len == raw.len() - raw.len() % 4,;
+    assert(cs % 4 == 0) by (nonlinear_arith) requires cs == 5552 * 4,;
+    // chunk_rem <= main_len (mod is bounded by dividend)
+    lemma_mod_bound(main_len as int, cs as int);
+    assert(chunk_rem <= main_len) by (nonlinear_arith)
+        requires
+            chunk_rem == main_len % cs,
+            chunk_rem < cs,
+            cs > 0,
+    ;
+    // chunked_len = main_len - chunk_rem (as nat — non-negative).
+    assert(chunked_len + chunk_rem == main_len);
+    assert(chunked_len <= main_len);
+    assert(chunked_len <= main_bytes.len());
+    assert(chunked.len() == chunked_len);
+    assert(chunked_len % cs == 0) by (nonlinear_arith)
+        requires
+            chunked_len + chunk_rem == main_len,
+            chunk_rem == main_len % cs,
+            cs > 0,
+    ;
+    // chunked_len % 4 == 0: chunked_len is a multiple of cs (== 5552*4), so divisible by 4.
+    assert(chunked_len == (chunked_len / cs) * cs) by (nonlinear_arith)
+        requires chunked_len % cs == 0, cs > 0,;
+    let k = chunked_len / cs;
+    assert(chunked_len == k * cs);
+    assert(k * cs == k * 5552 * 4) by (nonlinear_arith) requires cs == 5552 * 4,;
+    assert(chunked_len == k * 5552 * 4);
+    assert(chunked_len % 4 == 0) by (nonlinear_arith)
+        requires chunked_len == k * 5552 * 4,;
+    assert(rem_chunk.len() == main_len - chunked_len);
+    assert(rem_chunk.len() % 4 == 0) by (nonlinear_arith)
+        requires
+            rem_chunk.len() == main_len - chunked_len,
+            chunked_len % 4 == 0,
+            main_len % 4 == 0,
+    ;
+    assert(main_bytes.len() == main_len);
+    // chunks_of(chunked, cs) properties:
+    chunks_of_chunks_len(chunked, cs);
+    chunks_of_flatten(chunked, cs);
+    assert(outer_chunks.flatten() == chunked);
+    // Outer loop result.
+    outer_loop_len4(a, (b, av0, bv0), outer_chunks);
+    let (b1, av1, bv1) = outer_loop(a, (b, av0, bv0), outer_chunks);
+    assert(av1.len() == 4 && bv1.len() == 4);
+    outer_loop_collapse(a, outer_chunks, b, av0, bv0);
+    let inner_outer = inner_loop((av0, bv0), chunked);
+    assert(b1 % m == (b + outer_chunks.len() * cs * a) % m);
+    assert(forall|i: int| 0 <= i < 4 ==> av1[i] % m == inner_outer.0[i] % m);
+    assert(forall|i: int| 0 <= i < 4 ==> bv1[i] % m == inner_outer.1[i] % m);
+    // outer_chunks.len() * cs == chunked.len() == chunked_len
+    flatten_length_of_all_len4_cs(outer_chunks);
+    assert(chunked.len() == cs * outer_chunks.len());
+    assert(outer_chunks.len() * cs == chunked_len) by (nonlinear_arith)
+        requires chunked.len() == cs * outer_chunks.len(), chunked.len() == chunked_len,;
+    // inner_outer has length-4 vectors:
+    inner_loop_len4((av0, bv0), chunked);
+    assert(inner_outer.0.len() == 4);
+    assert(inner_outer.1.len() == 4);
+    // inner_loop on rem_chunk starting from (av1, bv1):
+    inner_loop_len4((av1, bv1), rem_chunk);
+    let (av2, bv2) = inner_loop((av1, bv1), rem_chunk);
+    inner_loop_len4(inner_outer, rem_chunk);
+    let inner_full = inner_loop(inner_outer, rem_chunk);
+    // By inner_loop_mod_eq: (av2, bv2) ≡ inner_full (mod MOD componentwise)
+    inner_loop_mod_eq(av1, inner_outer.0, bv1, inner_outer.1, rem_chunk);
+    assert(forall|i: int| 0 <= i < 4 ==> av2[i] % m == inner_full.0[i] % m);
+    assert(forall|i: int| 0 <= i < 4 ==> bv2[i] % m == inner_full.1[i] % m);
+    // inner_full = inner_loop(inner_outer, rem_chunk) = inner_loop((av0, bv0), chunked + rem_chunk)
+    //            = inner_loop((av0, bv0), main_bytes)  (since chunked + rem_chunk == main_bytes)
+    inner_loop_append((av0, bv0), chunked, rem_chunk);
+    assert(chunked + rem_chunk =~= main_bytes) by {
+        // main_bytes = chunked + rem_chunk by definition (take chunked_len; skip chunked_len)
+        assert(main_bytes.take(chunked_len as int) + main_bytes.skip(chunked_len as int) =~= main_bytes);
+    }
+    let inner_main = inner_loop((av0, bv0), main_bytes);
+    assert(inner_full == inner_main);
+    // Now apply inner_combine_trailing_from_zero to chunks_of(main_bytes, 4) with trailing = remainder.
+    let main_chunks = chunks_of(main_bytes, 4);
+    chunks_of_chunks_len(main_bytes, 4);
+    chunks_of_flatten(main_bytes, 4);
+    assert(main_chunks.flatten() == main_bytes);
+    inner_loop_chunks_eq_flat((av0, bv0), main_chunks);
+    let inner_main_chunks = inner_loop_chunks((av0, bv0), main_chunks);
+    assert(inner_main_chunks == inner_main);
+    inner_combine_trailing_from_zero(a, b, main_chunks, remainder);
+    // Result: with n = main_chunks.len() * 4 = main_bytes.len() = main_len,
+    //   b_pre = (b + n * a) % m = (b + main_len * a) % m
+    //   (a_post, b_post) = combine(a, b_pre, vec_mod(inner_main_chunks.0), vec_mod(inner_main_chunks.1))
+    //   (a_final, b_final) = trailing_loop((a_post, b_post), remainder)
+    //   (a_final, b_final) ≡ trailing_loop((a, b), main_bytes + remainder) = trailing_loop((a, b), raw)  (mod m)
+    flatten_length_of_all_len4(main_chunks);
+    let n_lemma: nat = (main_chunks.len() * 4) as nat;
+    assert(main_chunks.flatten().len() == n_lemma);
+    assert(main_chunks.flatten().len() == main_len);
+    assert(n_lemma == main_len);
+    let b_pre_lemma: nat = (b + n_lemma * a) % m;
+    let av_m_lemma = vec_mod(inner_main_chunks.0);
+    let bv_m_lemma = vec_mod(inner_main_chunks.1);
+    let (a_post_lem, b_post_lem) = combine(a, b_pre_lemma, av_m_lemma, bv_m_lemma);
+    let (a_final_lem, b_final_lem) = trailing_loop((a_post_lem, b_post_lem), remainder);
+    // Now compare with compute_pure's actual values.
+    let av3 = vec_mod(av2);
+    let bv3 = vec_mod(bv2);
+    let b2: nat = (b1 + rem_chunk.len() * a) % m;
+    let (a4, b4) = combine(a, b2, av3, bv3);
+    let (a5, b5) = trailing_loop((a4, b4), remainder);
+    // av3, bv3 (from vec_mod(av2/bv2)) ≡ av_m_lemma, bv_m_lemma (vec_mod(inner_main_chunks.{0,1})) mod m.
+    assert(forall|i: int| 0 <= i < 4 ==> av3[i] == av2[i] % m);
+    assert(forall|i: int| 0 <= i < 4 ==> av_m_lemma[i] == inner_main_chunks.0[i] % m);
+    assert(av2[0] % m == inner_full.0[0] % m);
+    assert(inner_full.0 == inner_main_chunks.0);
+    // Therefore av3[i] % m == av_m_lemma[i] % m, hence av3 vs av_m_lemma differ by 0 mod MOD.
+    assert forall|i: int| 0 <= i < 4 implies av3[i] % m == av_m_lemma[i] % m by {
+        assert(av3[i] == av2[i] % m);
+        assert(av_m_lemma[i] == inner_main_chunks.0[i] % m);
+        assert(av2[i] % m == inner_full.0[i] % m);
+        assert(inner_full.0[i] == inner_main_chunks.0[i]);
+        assert((av2[i] % m) % m == av2[i] % m) by (nonlinear_arith) requires m > 0,;
+        assert((inner_main_chunks.0[i] % m) % m == inner_main_chunks.0[i] % m)
+            by (nonlinear_arith) requires m > 0,;
+    }
+    assert forall|i: int| 0 <= i < 4 implies bv3[i] % m == bv_m_lemma[i] % m by {
+        assert(bv3[i] == bv2[i] % m);
+        assert(bv_m_lemma[i] == inner_main_chunks.1[i] % m);
+        assert(bv2[i] % m == inner_full.1[i] % m);
+        assert(inner_full.1[i] == inner_main_chunks.1[i]);
+        assert((bv2[i] % m) % m == bv2[i] % m) by (nonlinear_arith) requires m > 0,;
+        assert((inner_main_chunks.1[i] % m) % m == inner_main_chunks.1[i] % m)
+            by (nonlinear_arith) requires m > 0,;
+    }
+    // b2 ≡ b_pre_lemma (mod m).
+    //   b2 = (b1 + rem_chunk.len()*a) % m  with b1 ≡ b + outer.len*cs*a (mod m), outer.len*cs == chunked_len
+    //   b_pre_lemma = (b + main_len*a) % m where main_len = chunked_len + rem_chunk.len()
+    //   ⇒ b2 ≡ b_pre_lemma (mod m)
+    assert(rem_chunk.len() == main_len - chunked_len);
+    assert(main_len == chunked_len + rem_chunk.len());
+    assert(b1 % m == (b + chunked_len * a) % m) by {
+        assert(outer_chunks.len() * cs * a == chunked_len * a) by (nonlinear_arith)
+            requires outer_chunks.len() * cs == chunked_len,;
+    }
+    // b2 = (b1 + rem_chunk.len()*a) % m  ≡  ((b1%m) + rem_chunk.len()*a) % m (by lemma_mod_add_eq_helper)
+    //    ≡ ((b + chunked_len*a) % m + rem_chunk.len()*a) % m
+    //    ≡ (b + chunked_len*a + rem_chunk.len()*a) % m  (by lemma_mod_add_eq_helper)
+    //    == (b + (chunked_len + rem_chunk.len())*a) % m == (b + main_len*a) % m == b_pre_lemma
+    assert(b2 == (b1 + rem_chunk.len() * a) % m);
+    lemma_mod_add_eq_helper(b1, rem_chunk.len() * a, m);
+    assert(((b1 % m) + rem_chunk.len() * a) % m == b2);
+    // We have b1 % m == (b + chunked_len*a) % m
+    assert(((b + chunked_len * a) % m + rem_chunk.len() * a) % m == b2) by {
+        let s1 = b1 % m;
+        let s2 = (b + chunked_len * a) % m;
+        assert(s1 == s2);
+    }
+    lemma_mod_add_eq_helper(b + chunked_len * a, rem_chunk.len() * a, m);
+    assert((b + chunked_len * a + rem_chunk.len() * a) % m == b2);
+    assert(chunked_len * a + rem_chunk.len() * a == (chunked_len + rem_chunk.len()) * a)
+        by (nonlinear_arith);
+    assert(b + chunked_len * a + rem_chunk.len() * a == b + main_len * a);
+    assert(b_pre_lemma == (b + main_len * a) % m);
+    assert(b_pre_lemma == (b + n_lemma * a) % m);
+    assert(n_lemma == main_len);
+    assert(b2 == b_pre_lemma);
+    // Now apply combine_b_correct twice to get b4 and b_post_lem both ≡ (b_input + w) (mod m).
+    // But more directly: since b2 == b_pre_lemma exactly, and the vec_mod values are componentwise
+    // mod-eq, combine.1 % m is determined by inputs mod m.
+    //
+    // Hmm, the combine function returns specific values, not mod values. We need to relate
+    // combine(a, b2, av3, bv3) to combine(a, b_pre_lemma, av_m_lemma, bv_m_lemma).
+    //
+    // Strategy: apply combine_b_correct on both with the same w (= ws(main_bytes)).
+    // - combine(a, b2, av3, bv3).1 % m == (b2 + w) % m
+    // - combine(a, b_pre_lemma, av_m_lemma, bv_m_lemma).1 % m == (b_pre_lemma + w) % m
+    // - Since b2 == b_pre_lemma, these are equal.
+    let w = weighted_sum(main_bytes);
+    // Need preconditions for combine_b_correct on (av3, bv3) and on (av_m_lemma, bv_m_lemma).
+    // The h_id_mod_helper-style identity: with av_m, bv_m from vec_mod of inner_loop result.
+    // For (av3, bv3): apply combine_b_correct via the analog of inner_combine_from_zero.
+    inner_combine_from_zero(a, b, main_chunks);
+    // This gives combine(a, b_pre_lemma, av_m_lemma, bv_m_lemma).1 % m == trailing_loop((a, b), main_bytes).1 % m
+    // = (b + main_bytes.len()*a + weighted_sum(main_bytes)) % m  (by trailing_loop_snd)
+    trailing_loop_snd((a, b), main_bytes);
+    let tlm = trailing_loop((a, b), main_bytes);
+    assert(tlm.1 == b + main_bytes.len() * a + w);
+    // The corresponding result for (av3, bv3): use that (av3, bv3) ≡ (av_m_lemma, bv_m_lemma) mod m
+    // and that combine ensures depend only on the mod values for the b output (via combine_b_correct).
+    //
+    // Actually, the cleanest path: prove combine(...).1 % m == (b_input + w) % m for both, then equate.
+    // This requires showing the h_id_mod precondition for both.
+    //
+    // For (av_m_lemma, bv_m_lemma) the precondition holds (proved by inner_combine_from_zero internally).
+    // For (av3, bv3): essentially the same — let me just use the existing inner_combine_from_zero
+    // structure but for our compute_pure's av3, bv3. Actually since they're mod-equivalent to
+    // av_m_lemma, bv_m_lemma, the modular hypothesis holds equally.
+    //
+    // Easier path: directly invoke combine_b_correct with our av3, bv3.
+    // h_id_mod: (4 * sum(bv3)) % m == (w + 1*av3[1] + 2*av3[2] + 3*av3[3]) % m
+    // Since (av3, bv3) ≡ (av_m_lemma, bv_m_lemma) mod m, and the latter satisfies the h_id_mod
+    // (proved in inner_combine_from_zero's reasoning).
+    // av3, bv3 are vec_mod of av2, bv2 — values are already < m.
+    assert(forall|i: int| 0 <= i < 4 ==> av3[i] < m) by {
+        assert forall|i: int| 0 <= i < 4 implies av3[i] < m by {
+            assert(av3[i] == av2[i] % m);
+            lemma_mod_bound(av2[i] as int, m as int);
+        }
+    }
+    assert(forall|i: int| 0 <= i < 4 ==> bv3[i] < m) by {
+        assert forall|i: int| 0 <= i < 4 implies bv3[i] < m by {
+            assert(bv3[i] == bv2[i] % m);
+            lemma_mod_bound(bv2[i] as int, m as int);
+        }
+    }
+    // Bridge: av3[i] == inner_main_chunks.0[i] % m (since av3[i] < m and av3[i] % m == inner_main_chunks.0[i] % m).
+    assert forall|i: int| 0 <= i < 4 implies av3[i] == inner_main_chunks.0[i] % m by {
+        assert(av3[i] < m);
+        assert(av3[i] % m == inner_main_chunks.0[i] % m);
+        assert(av3[i] % m == av3[i]) by (nonlinear_arith) requires av3[i] < m, m > 0,;
+    }
+    assert forall|i: int| 0 <= i < 4 implies bv3[i] == inner_main_chunks.1[i] % m by {
+        assert(bv3[i] < m);
+        assert(bv3[i] % m == inner_main_chunks.1[i] % m);
+        assert(bv3[i] % m == bv3[i]) by (nonlinear_arith) requires bv3[i] < m, m > 0,;
+    }
+    h_id_mod_helper_via_inner_main(main_chunks, av3, bv3, w);
+    // h_id_mod precondition for combine_b_correct on (av3, bv3) is now in scope.
+    // av3[i] < m needed for combine_b_correct:
+    assert forall|i: int| 0 <= i < 4 implies av3[i] < m by {
+        assert(av3[i] == av2[i] % m);
+        lemma_mod_bound(av2[i] as int, m as int);
+    }
+    combine_b_correct(a, b2, w, av3, bv3);
+    // b4 % m == (b2 + w) % m
+    assert(b4 % m == (b2 + w) % m);
+    // Similarly for b_post_lem (already established by inner_combine_from_zero).
+    assert(b_post_lem % m == (b_pre_lemma + w) % m);
+    // Since b2 == b_pre_lemma, b4 % m == b_post_lem % m.
+    assert(b4 % m == b_post_lem % m);
+    // For a4 (and a_post_lem): combine.0 = a + sum_i av[i].
+    let a_sum_3 = a + av3[0] + av3[1] + av3[2] + av3[3];
+    let a_sum_lem = a + av_m_lemma[0] + av_m_lemma[1] + av_m_lemma[2] + av_m_lemma[3];
+    assert(a4 == a_sum_3);
+    assert(a_post_lem == a_sum_lem);
+    // a4 % m == a_post_lem % m via componentwise mod-eq.
+    sum_mod_chain(a, av3[0], av3[1], av3[2], av3[3], m);
+    sum_mod_chain(a, av_m_lemma[0], av_m_lemma[1], av_m_lemma[2], av_m_lemma[3], m);
+    // After the two sum_mod_chain calls:
+    //   a_sum_3 % m == (a + av3[0]%m + av3[1]%m + av3[2]%m + av3[3]%m) % m
+    //   a_sum_lem % m == (a + av_m_lemma[0]%m + ... ) % m
+    // av3[i] % m == av_m_lemma[i] % m, so the RHSes are equal.
+    assert(a_sum_3 % m == a_sum_lem % m);
+    assert(a4 % m == a_post_lem % m);
+    // Now trailing_loop((a4, b4), remainder) ≡ trailing_loop((a_post_lem, b_post_lem), remainder) (mod m) via trailing_loop_mod_eq.
+    trailing_loop_mod_eq((a4, b4), (a_post_lem, b_post_lem), remainder);
+    assert(a5 % m == a_final_lem % m);
+    assert(b5 % m == b_final_lem % m);
+    // From inner_combine_trailing_from_zero:
+    //   a_final_lem % m == trailing_loop((a, b), main_chunks.flatten() + remainder).0 % m
+    //                   == trailing_loop((a, b), raw).0 % m  (since main_chunks.flatten() == main_bytes, main_bytes + remainder == raw)
+    assert(main_chunks.flatten() == main_bytes);
+    assert(main_bytes + remainder =~= raw);
+    assert(main_chunks.flatten() + remainder =~= raw);
+    let tr = trailing_loop((a, b), raw);
+    assert(a_final_lem % m == tr.0 % m);
+    assert(b_final_lem % m == tr.1 % m);
+    assert(a5 % m == tr.0 % m);
+    assert(b5 % m == tr.1 % m);
+    // adler_run((a, b), raw) ≡ trailing_loop((a, b), raw) % m
+    adler_run_eq_trailing_loop_mod_of_lt((a, b), raw);
+    let ar = adler_run((a, b), raw);
+    assert(ar.0 == tr.0 % m);
+    assert(ar.1 == tr.1 % m);
+    // compute_pure result = (a5 % m, b5 % m).
+    let cp = compute_pure((a, b), bytes);
+    assert(cp == (a5 % m, b5 % m));
+    // adler_spec((a, b), bytes) == ar
+    assert(adler_spec((a, b), bytes) == ar);
+    // Connect:
+    assert((a5 % m) % m == a5 % m) by (nonlinear_arith) requires m > 0,;
+    assert((b5 % m) % m == b5 % m) by (nonlinear_arith) requires m > 0,;
+    assert(cp.0 == ar.0);
+    assert(cp.1 == ar.1);
+}
+
+/// Helper: h_id_mod precondition for combine_b_correct, given the chunks-version
+/// inner loop on main_chunks (chunks_of(main_bytes, 4)).
+proof fn h_id_mod_helper_via_inner_main(
+    main_chunks: Seq<Seq<nat>>, av3: Seq<nat>, bv3: Seq<nat>, w: nat
+)
+    requires
+        forall|c: Seq<nat>| main_chunks.contains(c) ==> c.len() == 4,
+        av3.len() == 4, bv3.len() == 4,
+        w == weighted_sum(main_chunks.flatten()),
+        ({
+            let av0 = Seq::new(4, |i: int| 0nat);
+            let bv0 = Seq::new(4, |i: int| 0nat);
+            let (av, bv) = inner_loop_chunks((av0, bv0), main_chunks);
+            (forall|i: int| 0 <= i < 4 ==> av3[i] == av[i] % adler_mod())
+            && (forall|i: int| 0 <= i < 4 ==> bv3[i] == bv[i] % adler_mod())
+        }),
+    ensures
+        (4 * (bv3[0] + bv3[1] + bv3[2] + bv3[3])) % adler_mod()
+            == (w + 1 * av3[1] + 2 * av3[2] + 3 * av3[3]) % adler_mod(),
+{
+    let m = adler_mod();
+    let av0 = Seq::new(4, |i: int| 0nat);
+    let bv0 = Seq::new(4, |i: int| 0nat);
+    inner_loop_chunks_len4((av0, bv0), main_chunks);
+    let (av, bv) = inner_loop_chunks((av0, bv0), main_chunks);
+    // Existing av/bv ≡ av3/bv3 (mod m). Apply heart lemma + helpers as in inner_combine_from_zero.
+    inner_loop_zero_init(main_chunks, 0);
+    inner_loop_zero_init(main_chunks, 1);
+    inner_loop_zero_init(main_chunks, 2);
+    inner_loop_zero_init(main_chunks, 3);
+    let la_0 = seq_sum(lane(main_chunks, 0));
+    let la_1 = seq_sum(lane(main_chunks, 1));
+    let la_2 = seq_sum(lane(main_chunks, 2));
+    let la_3 = seq_sum(lane(main_chunks, 3));
+    let lw_0 = weighted_sum(lane(main_chunks, 0));
+    let lw_1 = weighted_sum(lane(main_chunks, 1));
+    let lw_2 = weighted_sum(lane(main_chunks, 2));
+    let lw_3 = weighted_sum(lane(main_chunks, 3));
+    assert(av[0] == la_0 && av[1] == la_1 && av[2] == la_2 && av[3] == la_3);
+    assert(bv[0] == lw_0 && bv[1] == lw_1 && bv[2] == lw_2 && bv[3] == lw_3);
+    flat_weighted_sum_eq_lanes(main_chunks);
+    assert(w + 1 * la_1 + 2 * la_2 + 3 * la_3 == 4 * (lw_0 + lw_1 + lw_2 + lw_3));
+    // Now we have the unmodded identity. Use it to derive the modular identity.
+    //   (4 * (bv[0] + bv[1] + bv[2] + bv[3])) % m  == (w + 1*av[1] + 2*av[2] + 3*av[3]) % m
+    // since av[i] == la_i, bv[i] == lw_i, the equation above is exact.
+    assert((4 * (bv[0] + bv[1] + bv[2] + bv[3])) % m
+            == (w + 1 * av[1] + 2 * av[2] + 3 * av[3]) % m) by {
+        assert(4 * (bv[0] + bv[1] + bv[2] + bv[3]) == w + 1 * av[1] + 2 * av[2] + 3 * av[3]);
+    }
+    // Now translate to av3/bv3 via the componentwise mod equality.
+    // (4 * (bv3[0] + bv3[1] + bv3[2] + bv3[3])) % m  vs  (4 * (bv[0] + bv[1] + bv[2] + bv[3])) % m
+    // Use the same chain as h_id_mod_helper.
+    h_id_mod_helper(av3, bv3, av, bv, lw_0, lw_1, lw_2, lw_3, la_1, la_2, la_3, w);
+}
+
 // TODO Milestone 3: the two theorems below are unproven. We deliberately
 // do *not* declare them with `#[verifier::external_body]` (which would silently
 // assume them) — instead, they're documented here so the proof scaffolding
