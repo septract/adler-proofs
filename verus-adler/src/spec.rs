@@ -110,6 +110,21 @@ pub open spec fn inner_loop(
     }
 }
 
+/// Chunks-of-chunks version of `inner_loop` — matches Lean's
+/// `chunks.foldl inner_step` form directly. Used in algebraic reasoning.
+pub open spec fn inner_loop_chunks(
+    init: (Seq<nat>, Seq<nat>),
+    chunks: Seq<Seq<nat>>,
+) -> (Seq<nat>, Seq<nat>)
+    decreases chunks.len()
+{
+    if chunks.len() == 0 {
+        init
+    } else {
+        inner_loop_chunks(inner_step(init, chunks[0]), chunks.skip(1))
+    }
+}
+
 /// Modular reduction applied lane-wise.
 pub open spec fn vec_mod(v: Seq<nat>) -> Seq<nat> {
     Seq::new(4, |i: int| v[i] % adler_mod())
@@ -216,6 +231,513 @@ pub open spec fn chunks_of(s: Seq<nat>, n: nat) -> Seq<Seq<nat>>
         Seq::empty()
     } else {
         seq![s.take(n as int)] + chunks_of(s.skip(n as int), n)
+    }
+}
+
+// ============================================================================
+// Foundation lemmas for compute_pure_eq_spec.
+//
+// Ported from `proofs/Adler/Correctness.lean`. Each lemma keeps the Lean name
+// (or close to it) so the correspondence is easy to track. Where my Verus
+// `trailing_loop` plays the role of Lean's `imp_loop`, the Lean name appears
+// in a comment.
+// ============================================================================
+
+/// `trailing_step` preserves mod-MOD equivalence. (Lean: `trailing_step_mod_eq`.)
+pub proof fn trailing_step_mod_eq(s: (nat, nat), sp: (nat, nat), byte: nat)
+    requires
+        s.0 % adler_mod() == sp.0 % adler_mod(),
+        s.1 % adler_mod() == sp.1 % adler_mod(),
+    ensures
+        trailing_step(s, byte).0 % adler_mod()
+            == trailing_step(sp, byte).0 % adler_mod(),
+        trailing_step(s, byte).1 % adler_mod()
+            == trailing_step(sp, byte).1 % adler_mod(),
+{
+    // s.0 + byte mod MOD == sp.0 + byte mod MOD given the hypothesis.
+    // Use vstd's lemma_mod_add or directly via:
+    assert((s.0 + byte) % adler_mod() == (sp.0 + byte) % adler_mod()) by {
+        assert((s.0 + byte) % adler_mod() == ((s.0 % adler_mod()) + byte) % adler_mod())
+            by (nonlinear_arith);
+        assert((sp.0 + byte) % adler_mod() == ((sp.0 % adler_mod()) + byte) % adler_mod())
+            by (nonlinear_arith);
+    }
+    let ta = (s.0 + byte) % adler_mod();
+    let tap = (sp.0 + byte) % adler_mod();
+    // ta == tap modulo MOD (we proved equality of these two values above).
+    // For b: trailing_step.1 = s.1 + (s.0 + byte) = s.1 + new_a.
+    // Need: (s.1 + (s.0 + byte)) % MOD == (sp.1 + (sp.0 + byte)) % MOD.
+    assert(trailing_step(s, byte).1 == s.1 + (s.0 + byte));
+    assert(trailing_step(sp, byte).1 == sp.1 + (sp.0 + byte));
+    assert((s.1 + (s.0 + byte)) % adler_mod()
+            == (sp.1 + (sp.0 + byte)) % adler_mod()) by {
+        // (a + b) % m == ((a%m) + (b%m)) % m
+        // Both sides reduce via componentwise mod equivalence on s.1/sp.1 and s.0+byte/sp.0+byte.
+        assert((s.1 + (s.0 + byte)) % adler_mod()
+                == ((s.1 % adler_mod()) + ((s.0 + byte) % adler_mod())) % adler_mod())
+            by (nonlinear_arith);
+        assert((sp.1 + (sp.0 + byte)) % adler_mod()
+                == ((sp.1 % adler_mod()) + ((sp.0 + byte) % adler_mod())) % adler_mod())
+            by (nonlinear_arith);
+    }
+}
+
+/// `trailing_loop` preserves mod-MOD equivalence. (Lean: `imp_loop_mod_eq`.)
+pub proof fn trailing_loop_mod_eq(s: (nat, nat), sp: (nat, nat), bytes: Seq<nat>)
+    requires
+        s.0 % adler_mod() == sp.0 % adler_mod(),
+        s.1 % adler_mod() == sp.1 % adler_mod(),
+    ensures
+        trailing_loop(s, bytes).0 % adler_mod()
+            == trailing_loop(sp, bytes).0 % adler_mod(),
+        trailing_loop(s, bytes).1 % adler_mod()
+            == trailing_loop(sp, bytes).1 % adler_mod(),
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 {
+        // trailing_loop(s, empty) == s
+    } else {
+        trailing_step_mod_eq(s, sp, bytes[0]);
+        trailing_loop_mod_eq(
+            trailing_step(s, bytes[0]),
+            trailing_step(sp, bytes[0]),
+            bytes.skip(1),
+        );
+    }
+}
+
+/// `adler_run` and `trailing_loop` agree mod MOD componentwise (no init
+/// precondition). (Lean: `adler32_run_eq_imp_loop_mod`.)
+pub proof fn adler_run_eq_trailing_loop_mod(init: (nat, nat), bytes: Seq<nat>)
+    ensures
+        adler_run(init, bytes).0 % adler_mod()
+            == trailing_loop(init, bytes).0 % adler_mod(),
+        adler_run(init, bytes).1 % adler_mod()
+            == trailing_loop(init, bytes).1 % adler_mod(),
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 {
+        // both equal init
+    } else {
+        // Step values:
+        //   adler_step(init, b).0 == (init.0 + b) % MOD
+        //   trailing_step(init, b).0 == init.0 + b
+        // These agree mod MOD.
+        let astep = adler_step(init, bytes[0]);
+        let tstep = trailing_step(init, bytes[0]);
+        assert(astep.0 % adler_mod() == tstep.0 % adler_mod()) by {
+            assert(astep.0 == (init.0 + bytes[0]) % adler_mod());
+            assert(tstep.0 == init.0 + bytes[0]);
+            assert(((init.0 + bytes[0]) % adler_mod()) % adler_mod()
+                    == (init.0 + bytes[0]) % adler_mod()) by (nonlinear_arith);
+        }
+        assert(astep.1 % adler_mod() == tstep.1 % adler_mod()) by {
+            // astep.1 = ((init.1 + astep.0) % MOD); tstep.1 = init.1 + tstep.0.
+            assert(astep.1 == (init.1 + astep.0) % adler_mod());
+            assert(tstep.1 == init.1 + tstep.0);
+            // Need (init.1 + astep.0) mod MOD == (init.1 + tstep.0) mod MOD.
+            // astep.0 = (init.0 + bytes[0]) mod MOD; tstep.0 = init.0 + bytes[0].
+            assert((init.1 + astep.0) % adler_mod()
+                    == ((init.1 % adler_mod()) + (astep.0 % adler_mod())) % adler_mod())
+                by (nonlinear_arith);
+            assert((init.1 + tstep.0) % adler_mod()
+                    == ((init.1 % adler_mod()) + (tstep.0 % adler_mod())) % adler_mod())
+                by (nonlinear_arith);
+            // (astep.0 % MOD) == (tstep.0 % MOD): shown above
+            assert(astep.0 % adler_mod() == tstep.0 % adler_mod());
+            // ⇒ same mod.
+            assert(((init.1 % adler_mod()) + (astep.0 % adler_mod())) % adler_mod()
+                    == ((init.1 % adler_mod()) + (tstep.0 % adler_mod())) % adler_mod());
+            // Wrap the outer mod
+            assert(((init.1 + astep.0) % adler_mod()) % adler_mod()
+                    == (init.1 + astep.0) % adler_mod()) by (nonlinear_arith);
+        }
+        // IH on bytes.skip(1) from astep
+        adler_run_eq_trailing_loop_mod(astep, bytes.skip(1));
+        // Combine: adler_run(astep, skip) % MOD = trailing_loop(astep, skip) % MOD (IH)
+        //          and trailing_loop(astep, skip) % MOD = trailing_loop(tstep, skip) % MOD
+        //          by trailing_loop_mod_eq with astep mod == tstep mod.
+        trailing_loop_mod_eq(astep, tstep, bytes.skip(1));
+    }
+}
+
+/// `adler_run` always returns components < MOD when started reduced.
+/// (Lean: `adler32_run_lt_mod`.)
+pub proof fn adler_run_lt_mod(init: (nat, nat), bytes: Seq<nat>)
+    requires init.0 < adler_mod(), init.1 < adler_mod(),
+    ensures
+        adler_run(init, bytes).0 < adler_mod(),
+        adler_run(init, bytes).1 < adler_mod(),
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 {
+    } else {
+        let step = adler_step(init, bytes[0]);
+        assert(step.0 < adler_mod());  // mod result
+        assert(step.1 < adler_mod());
+        adler_run_lt_mod(step, bytes.skip(1));
+    }
+}
+
+/// Specialized: when init is reduced, the outer mod on the LHS drops.
+/// (Lean: `adler32_run_eq_imp_loop_mod_of_lt`.)
+pub proof fn adler_run_eq_trailing_loop_mod_of_lt(init: (nat, nat), bytes: Seq<nat>)
+    requires init.0 < adler_mod(), init.1 < adler_mod(),
+    ensures
+        adler_run(init, bytes).0 == trailing_loop(init, bytes).0 % adler_mod(),
+        adler_run(init, bytes).1 == trailing_loop(init, bytes).1 % adler_mod(),
+{
+    adler_run_lt_mod(init, bytes);
+    adler_run_eq_trailing_loop_mod(init, bytes);
+    // Now adler_run result < MOD ⇒ x % MOD == x.
+    assert(adler_run(init, bytes).0 % adler_mod() == adler_run(init, bytes).0)
+        by (nonlinear_arith)
+        requires adler_run(init, bytes).0 < adler_mod(),;
+    assert(adler_run(init, bytes).1 % adler_mod() == adler_run(init, bytes).1)
+        by (nonlinear_arith)
+        requires adler_run(init, bytes).1 < adler_mod(),;
+}
+
+// ============================================================================
+// `trailing_loop` structural lemmas.
+// ============================================================================
+
+/// `trailing_loop` distributes over concat. (Lean: `imp_loop_append`.)
+pub proof fn trailing_loop_append(init: (nat, nat), xs: Seq<nat>, ys: Seq<nat>)
+    ensures
+        trailing_loop(init, xs + ys)
+            == trailing_loop(trailing_loop(init, xs), ys),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(xs + ys =~= ys);
+    } else {
+        assert((xs + ys)[0] == xs[0]);
+        assert((xs + ys).skip(1) =~= xs.skip(1) + ys);
+        trailing_loop_append(trailing_step(init, xs[0]), xs.skip(1), ys);
+    }
+}
+
+/// Closed form: `a` becomes `init.0 + sum(xs)`. (Lean: `imp_loop_fst`.)
+pub open spec fn seq_sum(xs: Seq<nat>) -> nat
+    decreases xs.len()
+{
+    if xs.len() == 0 {
+        0nat
+    } else {
+        xs[0] + seq_sum(xs.skip(1))
+    }
+}
+
+pub proof fn trailing_loop_fst(init: (nat, nat), xs: Seq<nat>)
+    ensures trailing_loop(init, xs).0 == init.0 + seq_sum(xs),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(seq_sum(xs) == 0);
+    } else {
+        let step = trailing_step(init, xs[0]);
+        assert(step.0 == init.0 + xs[0]);
+        trailing_loop_fst(step, xs.skip(1));
+    }
+}
+
+/// "Weighted sum": each byte at position k contributes (|xs| − k) · xs[k].
+/// I.e., weighted_sum([x0, x1, x2]) = 3·x0 + 2·x1 + 1·x2. (Lean: `weighted_sum`.)
+pub open spec fn weighted_sum(xs: Seq<nat>) -> nat
+    decreases xs.len()
+{
+    if xs.len() == 0 {
+        0nat
+    } else {
+        xs.len() * xs[0] + weighted_sum(xs.skip(1))
+    }
+}
+
+/// Closed form for the second component:
+///   b' = b + |xs| · init.0 + weighted_sum(xs). (Lean: `imp_loop_snd`.)
+pub proof fn trailing_loop_snd(init: (nat, nat), xs: Seq<nat>)
+    ensures
+        trailing_loop(init, xs).1
+            == init.1 + xs.len() * init.0 + weighted_sum(xs),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(weighted_sum(xs) == 0);
+        assert(xs.len() * init.0 == 0) by (nonlinear_arith) requires xs.len() == 0,;
+    } else {
+        let step = trailing_step(init, xs[0]);
+        // step = (init.0 + xs[0], init.1 + init.0 + xs[0])
+        trailing_loop_snd(step, xs.skip(1));
+        // IH: trailing_loop(step, xs.skip(1)).1 == step.1 + xs.skip(1).len() * step.0 + weighted_sum(xs.skip(1))
+        // Goal: trailing_loop(init, xs).1 == init.1 + xs.len() * init.0 + weighted_sum(xs)
+        //
+        // trailing_loop(init, xs) == trailing_loop(step, xs.skip(1))
+        // RHS_IH = (init.1 + init.0 + xs[0]) + (xs.len() - 1) * (init.0 + xs[0]) + weighted_sum(xs.skip(1))
+        //        = init.1 + init.0 + xs[0] + (xs.len() - 1) * init.0 + (xs.len() - 1) * xs[0] + ws_skip
+        //        = init.1 + xs.len() * init.0 + xs.len() * xs[0] + ws_skip
+        //        = init.1 + xs.len() * init.0 + weighted_sum(xs)
+        assert(xs.len() >= 1);
+        assert(xs.skip(1).len() == xs.len() - 1);
+        assert(weighted_sum(xs) == xs.len() * xs[0] + weighted_sum(xs.skip(1)));
+        // Algebraic finish — let SMT handle the linear part with one nonlinear hint.
+        assert(xs.skip(1).len() * (init.0 + xs[0])
+                == (xs.len() - 1) * init.0 + (xs.len() - 1) * xs[0]) by (nonlinear_arith)
+            requires xs.skip(1).len() == xs.len() - 1,;
+        assert((xs.len() - 1) * init.0 + init.0 == xs.len() * init.0) by (nonlinear_arith)
+            requires xs.len() >= 1,;
+        assert((xs.len() - 1) * xs[0] + xs[0] == xs.len() * xs[0]) by (nonlinear_arith)
+            requires xs.len() >= 1,;
+    }
+}
+
+/// Single-chunk closed form: trailing_loop on [c0, c1, c2, c3]. Foundation for
+/// the vector→scalar identity. (Lean: `imp_loop_four`.)
+pub proof fn trailing_loop_four(a: nat, b: nat, c0: nat, c1: nat, c2: nat, c3: nat)
+    ensures
+        trailing_loop((a, b), seq![c0, c1, c2, c3])
+            == (a + c0 + c1 + c2 + c3,
+                b + 4 * a + 4 * c0 + 3 * c1 + 2 * c2 + c3),
+{
+    let xs = seq![c0, c1, c2, c3];
+    assert(xs.len() == 4);
+    assert(xs[0] == c0);
+    assert(xs.skip(1) =~= seq![c1, c2, c3]);
+    assert(xs.skip(1)[0] == c1);
+    assert(xs.skip(1).skip(1) =~= seq![c2, c3]);
+    assert(xs.skip(1).skip(1)[0] == c2);
+    assert(xs.skip(1).skip(1).skip(1) =~= seq![c3]);
+    assert(xs.skip(1).skip(1).skip(1)[0] == c3);
+    assert(xs.skip(1).skip(1).skip(1).skip(1) =~= Seq::<nat>::empty());
+    // Use the closed forms directly.
+    trailing_loop_fst((a, b), xs);
+    trailing_loop_snd((a, b), xs);
+    // After: trailing_loop((a,b), xs).0 == a + seq_sum(xs)
+    //        trailing_loop((a,b), xs).1 == b + 4 * a + weighted_sum(xs)
+    // Need: seq_sum(xs) == c0 + c1 + c2 + c3, weighted_sum(xs) == 4*c0 + 3*c1 + 2*c2 + c3.
+    assert(seq_sum(xs) == c0 + c1 + c2 + c3) by {
+        let s3 = seq![c3];
+        let s23 = seq![c2, c3];
+        let s123 = seq![c1, c2, c3];
+        assert(s3.skip(1) =~= Seq::<nat>::empty());
+        assert(s23.skip(1) =~= s3);
+        assert(s123.skip(1) =~= s23);
+        assert(xs.skip(1) =~= s123);
+        assert(seq_sum(Seq::<nat>::empty()) == 0);
+        assert(seq_sum(s3) == c3);
+        assert(seq_sum(s23) == c2 + c3);
+        assert(seq_sum(s123) == c1 + c2 + c3);
+        assert(seq_sum(xs) == c0 + c1 + c2 + c3);
+    }
+    assert(weighted_sum(xs) == 4 * c0 + 3 * c1 + 2 * c2 + c3) by {
+        let s3 = seq![c3];
+        let s23 = seq![c2, c3];
+        let s123 = seq![c1, c2, c3];
+        assert(s3.skip(1) =~= Seq::<nat>::empty());
+        assert(s23.skip(1) =~= s3);
+        assert(s123.skip(1) =~= s23);
+        assert(xs.skip(1) =~= s123);
+        assert(weighted_sum(Seq::<nat>::empty()) == 0);
+        assert(weighted_sum(s3) == 1 * c3);
+        assert(weighted_sum(s23) == 2 * c2 + weighted_sum(s3));
+        assert(weighted_sum(s123) == 3 * c1 + weighted_sum(s23));
+        assert(weighted_sum(xs) == 4 * c0 + weighted_sum(s123));
+    }
+    assert(trailing_loop((a, b), xs).0 == a + c0 + c1 + c2 + c3);
+    assert(trailing_loop((a, b), xs).1 == b + 4 * a + 4 * c0 + 3 * c1 + 2 * c2 + c3);
+}
+
+// ============================================================================
+// `lane` and the vector→scalar decomposition.
+// ============================================================================
+
+/// Extract lane `i` (0..4) from a sequence of 4-byte chunks. Each chunk is
+/// assumed to have length ≥ 4 (caller's responsibility — usually = 4 exactly).
+/// (Lean: `lane`.)
+pub open spec fn lane(chunks: Seq<Seq<nat>>, i: int) -> Seq<nat> {
+    chunks.map_values(|c: Seq<nat>| c[i])
+}
+
+/// `lane` preserves length. (Lean: `lane_length`.)
+pub proof fn lane_length(chunks: Seq<Seq<nat>>, i: int)
+    ensures lane(chunks, i).len() == chunks.len(),
+{
+}
+
+/// `flatten` of a sequence of 4-element chunks has length 4 · |chunks|.
+/// (Lean: `flatten_length_of_all_len4`.)
+pub proof fn flatten_length_of_all_len4(chunks: Seq<Seq<nat>>)
+    requires forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures chunks.flatten().len() == 4 * chunks.len(),
+    decreases chunks.len(),
+{
+    if chunks.len() == 0 {
+        assert(chunks.flatten() =~= Seq::<nat>::empty());
+    } else {
+        assert(chunks.contains(chunks[0]));
+        assert(chunks[0].len() == 4);
+        assert(forall|c: Seq<nat>| chunks.skip(1).contains(c) ==> chunks.contains(c));
+        flatten_length_of_all_len4(chunks.skip(1));
+        // Verus' Seq::flatten is defined as: chunks[0] + chunks.drop_first().flatten()
+        // Need to relate skip(1) to drop_first. They should be equal.
+        assert(chunks.skip(1) =~= chunks.drop_first());
+        // chunks.flatten().len() == chunks[0].len() + chunks.skip(1).flatten().len()
+        //                        == 4 + 4 * (chunks.len() - 1) == 4 * chunks.len()
+        assert(chunks.flatten().len() == 4 + 4 * (chunks.len() - 1)) by (nonlinear_arith)
+            requires
+                chunks.flatten().len() == chunks[0].len() + chunks.skip(1).flatten().len(),
+                chunks[0].len() == 4,
+                chunks.skip(1).flatten().len() == 4 * (chunks.len() - 1),
+        ;
+    }
+}
+
+/// Inner_loop on chunks (chunks-version) equals inner_loop on flattened bytes
+/// (flat version) when every chunk has length 4.
+/// Connects my two forms of inner_loop.
+pub proof fn inner_loop_chunks_eq_flat(init: (Seq<nat>, Seq<nat>), chunks: Seq<Seq<nat>>)
+    requires forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures inner_loop_chunks(init, chunks) == inner_loop(init, chunks.flatten()),
+    decreases chunks.len(),
+{
+    if chunks.len() == 0 {
+        assert(chunks.flatten() =~= Seq::<nat>::empty());
+    } else {
+        assert(chunks.contains(chunks[0]));
+        assert(chunks[0].len() == 4);
+        assert(forall|c: Seq<nat>| chunks.skip(1).contains(c) ==> chunks.contains(c));
+        assert(chunks.skip(1) =~= chunks.drop_first());
+        // chunks.flatten() == chunks[0] + chunks.skip(1).flatten()
+        let flat = chunks.flatten();
+        assert(flat.len() >= 4) by {
+            flatten_length_of_all_len4(chunks);
+        }
+        // Need flat.take(4) == chunks[0] and flat.skip(4) == chunks.skip(1).flatten()
+        assert(flat.take(4) =~= chunks[0]);
+        assert(flat.skip(4) =~= chunks.skip(1).flatten());
+        // Inner step: inner_step(init, flat.take(4)) == inner_step(init, chunks[0])
+        // Then by IH on chunks.skip(1):
+        inner_loop_chunks_eq_flat(inner_step(init, chunks[0]), chunks.skip(1));
+    }
+}
+
+/// `weighted_sum` distributes over concat.
+/// (Lean: `weighted_sum_append`.)
+pub proof fn weighted_sum_append(xs: Seq<nat>, ys: Seq<nat>)
+    ensures
+        weighted_sum(xs + ys)
+            == weighted_sum(xs) + ys.len() * seq_sum(xs) + weighted_sum(ys),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(xs + ys =~= ys);
+        assert(seq_sum(xs) == 0);
+        assert(ys.len() * seq_sum(xs) == 0) by (nonlinear_arith) requires seq_sum(xs) == 0,;
+    } else {
+        let app = xs + ys;
+        assert(app.len() == xs.len() + ys.len());
+        assert(app[0] == xs[0]);
+        assert(app.skip(1) =~= xs.skip(1) + ys);
+        weighted_sum_append(xs.skip(1), ys);
+        // weighted_sum(app) = app.len() * app[0] + weighted_sum(app.skip(1))
+        //                  = (xs.len() + ys.len()) * xs[0] + ws(xs.skip(1) + ys)
+        // IH: ws(xs.skip(1) + ys) = ws(xs.skip(1)) + ys.len() * seq_sum(xs.skip(1)) + ws(ys)
+        // So: ws(app) = (xs.len() + ys.len()) * xs[0] + ws(xs.skip(1)) + ys.len() * seq_sum(xs.skip(1)) + ws(ys)
+        // Target: ws(xs) + ys.len() * seq_sum(xs) + ws(ys)
+        //       = xs.len() * xs[0] + ws(xs.skip(1)) + ys.len() * (xs[0] + seq_sum(xs.skip(1))) + ws(ys)
+        //       = xs.len() * xs[0] + ws(xs.skip(1)) + ys.len() * xs[0] + ys.len() * seq_sum(xs.skip(1)) + ws(ys)
+        //       = (xs.len() + ys.len()) * xs[0] + ws(xs.skip(1)) + ys.len() * seq_sum(xs.skip(1)) + ws(ys)  ✓
+        assert(weighted_sum(xs) == xs.len() * xs[0] + weighted_sum(xs.skip(1)));
+        assert(seq_sum(xs) == xs[0] + seq_sum(xs.skip(1)));
+        assert((xs.len() + ys.len()) * xs[0] == xs.len() * xs[0] + ys.len() * xs[0])
+            by (nonlinear_arith);
+        assert(ys.len() * (xs[0] + seq_sum(xs.skip(1)))
+                == ys.len() * xs[0] + ys.len() * seq_sum(xs.skip(1))) by (nonlinear_arith);
+    }
+}
+
+/// Closed form for a 4-element list. (Lean: `weighted_sum_quad`.)
+pub proof fn weighted_sum_quad(c0: nat, c1: nat, c2: nat, c3: nat)
+    ensures weighted_sum(seq![c0, c1, c2, c3]) == 4 * c0 + 3 * c1 + 2 * c2 + c3,
+{
+    let xs = seq![c0, c1, c2, c3];
+    let s3 = seq![c3];
+    let s23 = seq![c2, c3];
+    let s123 = seq![c1, c2, c3];
+    assert(s3.skip(1) =~= Seq::<nat>::empty());
+    assert(s23.skip(1) =~= s3);
+    assert(s123.skip(1) =~= s23);
+    assert(xs.skip(1) =~= s123);
+    assert(weighted_sum(Seq::<nat>::empty()) == 0);
+    assert(weighted_sum(s3) == 1 * c3);
+    assert(weighted_sum(s23) == 2 * c2 + weighted_sum(s3));
+    assert(weighted_sum(s123) == 3 * c1 + weighted_sum(s23));
+    assert(weighted_sum(xs) == 4 * c0 + weighted_sum(s123));
+}
+
+/// Sum of a 4-element list. Helper.
+pub proof fn seq_sum_quad(c0: nat, c1: nat, c2: nat, c3: nat)
+    ensures seq_sum(seq![c0, c1, c2, c3]) == c0 + c1 + c2 + c3,
+{
+    let xs = seq![c0, c1, c2, c3];
+    let s3 = seq![c3];
+    let s23 = seq![c2, c3];
+    let s123 = seq![c1, c2, c3];
+    assert(s3.skip(1) =~= Seq::<nat>::empty());
+    assert(s23.skip(1) =~= s3);
+    assert(s123.skip(1) =~= s23);
+    assert(xs.skip(1) =~= s123);
+    assert(seq_sum(Seq::<nat>::empty()) == 0);
+    assert(seq_sum(s3) == c3);
+    assert(seq_sum(s23) == c2 + seq_sum(s3));
+    assert(seq_sum(s123) == c1 + seq_sum(s23));
+    assert(seq_sum(xs) == c0 + seq_sum(s123));
+}
+
+/// The vector inner loop, viewed lane-by-lane, equals `trailing_loop` on that
+/// lane's bytes. The "vector = 4 parallel scalars" decomposition.
+/// (Lean: `inner_loop_lane_eq`.)
+pub proof fn inner_loop_lane_eq(
+    av0: Seq<nat>, bv0: Seq<nat>,
+    chunks: Seq<Seq<nat>>,
+    i: int,
+)
+    requires
+        av0.len() == 4, bv0.len() == 4,
+        0 <= i < 4,
+        forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures
+        ({ let (av, bv) = inner_loop_chunks((av0, bv0), chunks);
+           (av[i], bv[i]) == trailing_loop((av0[i], bv0[i]), lane(chunks, i)) }),
+    decreases chunks.len(),
+{
+    if chunks.len() == 0 {
+        // inner_loop_chunks returns (av0, bv0); lane(empty, i) == empty.
+        assert(lane(chunks, i) =~= Seq::<nat>::empty());
+    } else {
+        let c = chunks[0];
+        assert(chunks.contains(c));
+        assert(c.len() == 4);
+        // Inner step on c: av_new[j] = av0[j] + c[j], bv_new[j] = bv0[j] + av_new[j]
+        let (av1, bv1) = inner_step((av0, bv0), c);
+        assert(av1.len() == 4);
+        assert(bv1.len() == 4);
+        assert(av1[i] == av0[i] + c[i]);
+        assert(bv1[i] == bv0[i] + av1[i]);
+        // trailing_step on the lane: (av0[i], bv0[i]) → (av0[i] + c[i], bv0[i] + (av0[i] + c[i]))
+        // = (av1[i], bv1[i])  ✓
+        let lstep = trailing_step((av0[i], bv0[i]), c[i]);
+        assert(lstep == (av1[i], bv1[i]));
+        // IH on chunks.skip(1) with (av1, bv1)
+        assert(forall|c: Seq<nat>| chunks.skip(1).contains(c) ==> chunks.contains(c));
+        inner_loop_lane_eq(av1, bv1, chunks.skip(1), i);
+        // lane(chunks, i) == c[i] :: lane(chunks.skip(1), i)
+        // i.e., lane(chunks, i).take(1) == seq![c[i]], lane(chunks, i).skip(1) == lane(chunks.skip(1), i)
+        assert(lane(chunks, i)[0] == c[i]);
+        assert(lane(chunks, i).skip(1) =~= lane(chunks.skip(1), i));
+        assert(lane(chunks, i).len() == chunks.len());
+        // trailing_loop unfolds: trailing_loop(init, lane) when lane.len() > 0
+        //   = trailing_loop(trailing_step(init, lane[0]), lane.skip(1))
     }
 }
 
