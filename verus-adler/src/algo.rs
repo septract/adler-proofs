@@ -18,15 +18,18 @@ use crate::spec::{
     outer_step, outer_loop, trailing_step, trailing_loop, combine, vec_mod,
     chunks_of, chunks_of_chunks_len, chunks_of_flatten, chunks_of_len,
     chunks_of_index, inner_loop_len4, inner_loop_chunks_len4, outer_loop_len4,
+    outer_state_at, outer_state_at_zero, outer_state_at_step,
 };
+use vstd::arithmetic::div_mod::lemma_mod_bound;
 
 use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
 
 verus! {
 
 impl Adler32 {
-    #[verifier::rlimit(1200)]
+    #[verifier::rlimit(600)]
     #[verifier::spinoff_prover]
+    #[verifier::loop_isolation(false)]
     pub(crate) fn compute(&mut self, bytes: &[u8])
         requires old(self).wf(),
         ensures
@@ -122,6 +125,11 @@ impl Adler32 {
         // chunk modular reduction, trailing remainder chunk, scalar tail) is
         // preserved 1:1.
         let n_aligned = bytes.len() - bytes.len() % 4;          // = original `bytes` after split
+        proof {
+            assert(CHUNK_SIZE > 0);
+            assert(n_aligned % CHUNK_SIZE <= n_aligned) by (nonlinear_arith)
+                requires CHUNK_SIZE > 0,;
+        }
         let chunk_end = n_aligned - n_aligned % CHUNK_SIZE;     // # bytes in full chunks
         let n_chunks = chunk_end / CHUNK_SIZE;
         let n_inner_per_chunk: usize = CHUNK_SIZE / 4;          // = 5552
@@ -146,16 +154,9 @@ impl Adler32 {
             assert(CHUNK_SIZE == n_inner_per_chunk * 4) by (nonlinear_arith)
                 requires CHUNK_SIZE == 22208, n_inner_per_chunk == 5552;
         }
-        // Mutable ghost state tracking compute_pure progression.
-        let mut outer_state_g: Ghost<(nat, Seq<nat>, Seq<nat>)> =
-            Ghost((b_init, av0_g, bv0_g));
         proof {
-            // At ci == 0, outer_state_g == outer_loop on no chunks == init.
-            assert(outer_chunks_g.take(0int) =~= Seq::<Seq<nat>>::empty());
-            assert(outer_loop(a_init, (b_init, av0_g, bv0_g), Seq::<Seq<nat>>::empty())
-                    == (b_init, av0_g, bv0_g));
-            assert(outer_state_g@ == outer_loop(a_init, (b_init, av0_g, bv0_g),
-                                                  outer_chunks_g.take(0int)));
+            // At entry: outer_state_at(.., 0) == (b_init, av0_g, bv0_g).
+            outer_state_at_zero(a_init, b_init, av0_g, bv0_g, outer_chunks_g);
             assert(av0_g.len() == 4);
             assert(bv0_g.len() == 4);
         }
@@ -174,8 +175,17 @@ impl Adler32 {
                 b <= 65535u32,                     // u16 view initially; < MOD after `b %= MOD`
                 forall|j: int| 0 <= j < 4 ==> #[trigger] a_vec.0[j] < MOD,
                 forall|j: int| 0 <= j < 4 ==> #[trigger] b_vec.0[j] < MOD,
-                // Theorem 1 invariant: a unchanged from init.
+                // Theorem 1 invariants.
                 a as nat == a_init,
+                b as nat == outer_state_at(a_init, b_init, av0_g, bv0_g, outer_chunks_g, ci as int).0,
+                outer_state_at(a_init, b_init, av0_g, bv0_g, outer_chunks_g, ci as int).1.len() == 4,
+                outer_state_at(a_init, b_init, av0_g, bv0_g, outer_chunks_g, ci as int).2.len() == 4,
+                forall|j: int| 0 <= j < 4 ==>
+                    #[trigger] a_vec.0[j] as nat
+                        == outer_state_at(a_init, b_init, av0_g, bv0_g, outer_chunks_g, ci as int).1[j],
+                forall|j: int| 0 <= j < 4 ==>
+                    #[trigger] b_vec.0[j] as nat
+                        == outer_state_at(a_init, b_init, av0_g, bv0_g, outer_chunks_g, ci as int).2[j],
         {
             // SPEC: ci * CHUNK_SIZE < n_chunks * CHUNK_SIZE = chunk_end ≤ bytes.len().
             // Verus needs nonlinear arith to chain `ci < n_chunks` to `ci * K < n_chunks * K`.
@@ -264,10 +274,59 @@ impl Adler32 {
                     CHUNK_SIZE == 22208,
                     a <= 65535,
             ;
+            // Snapshot b before the post-inner updates, to track the spec transition.
+            let ghost b_before_post: nat = b as nat;
             b += CHUNK_SIZE as u32 * a;
             a_vec.rem_assign(MOD);            // DEVIATION: was `a_vec %= MOD;`
             b_vec.rem_assign(MOD);            // DEVIATION: was `b_vec %= MOD;`
             b %= MOD;
+            // Establish spec advance for the b-component.
+            proof {
+                // Surface the ghost var definitions so the proofs below can use them.
+                assert(chunk_rem_g == main_len_g % chunk_size());
+                assert(chunked_len_g == (main_len_g - chunk_rem_g) as nat);
+                assert(chunked_g == main_bytes_g.take(chunked_len_g as int));
+                assert(main_bytes_g.len() == main_len_g);
+                lemma_mod_bound(main_len_g as int, chunk_size() as int);
+                assert(chunk_rem_g <= main_len_g) by (nonlinear_arith)
+                    requires chunk_rem_g == main_len_g % chunk_size(), chunk_size() > 0,;
+                assert(chunked_len_g + chunk_rem_g == main_len_g);
+                assert(chunked_len_g <= main_len_g);
+                assert(chunked_g.len() == chunked_len_g);
+                assert(chunked_len_g % chunk_size() == 0) by (nonlinear_arith)
+                    requires
+                        chunked_len_g + chunk_rem_g == main_len_g,
+                        chunk_rem_g == main_len_g % chunk_size(),
+                        chunk_size() > 0,
+                ;
+                chunks_of_len(chunked_g, chunk_size());
+                assert(outer_chunks_g.len() == chunked_g.len() / chunk_size());
+                assert(chunked_len_g == (n_chunks as nat) * (CHUNK_SIZE as nat))
+                    by (nonlinear_arith)
+                    requires
+                        chunked_len_g == chunk_end as nat,
+                        n_chunks * CHUNK_SIZE == chunk_end,
+                ;
+                assert(chunked_len_g / chunk_size() == n_chunks as nat) by (nonlinear_arith)
+                    requires
+                        chunked_len_g == (n_chunks as nat) * (CHUNK_SIZE as nat),
+                        chunk_size() == CHUNK_SIZE as nat,
+                        CHUNK_SIZE > 0,
+                ;
+                assert(outer_chunks_g.len() == n_chunks as nat);
+                assert((ci as nat) < outer_chunks_g.len());
+                outer_state_at_step(a_init, b_init, av0_g, bv0_g, outer_chunks_g, ci as int);
+                // outer_state_at(.., ci+1).0 == outer_step(a_init, outer_state_at(.., ci), outer_chunks_g[ci]).0
+                //                            == (outer_state_at(.., ci).0 + chunk_size() * a_init) % adler_mod()
+                //                            == (b_before_post + chunk_size() * a_init) % adler_mod()
+                assert(CHUNK_SIZE as u32 as nat == chunk_size());
+                assert(a as nat == a_init);
+                // The imperative ops: b = (b_before_post + CHUNK_SIZE*a) % MOD
+                // The spec: outer_state_at(.., ci+1).0 = (b_before_post + chunk_size()*a_init) % adler_mod()
+                // Equal since CHUNK_SIZE as nat == chunk_size() and a as nat == a_init and MOD as nat == adler_mod().
+                assert(MOD as nat == adler_mod());
+                assert(b as nat == (b_before_post + chunk_size() * a_init) % adler_mod());
+            }
         }
         // special-case the final chunk because it may be shorter than the rest
         let remainder_chunk_len = n_aligned - chunk_end;        // length of `remainder_chunk`
