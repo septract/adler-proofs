@@ -14,7 +14,10 @@
 use crate::Adler32;
 use crate::spec::{
     adler_mod, adler_run, adler_spec, adler_step, adler_run_snoc, compute_pure,
-    compute_pure_eq_spec, chunk_size,
+    compute_pure_eq_spec, chunk_size, inner_step, inner_loop, inner_loop_chunks,
+    outer_step, outer_loop, trailing_step, trailing_loop, combine, vec_mod,
+    chunks_of, chunks_of_chunks_len, chunks_of_flatten, inner_loop_len4,
+    inner_loop_chunks_len4, outer_loop_len4,
 };
 
 use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
@@ -27,12 +30,13 @@ impl Adler32 {
         ensures
             final(self).wf(),
             // OPEN: Theorem 1 — `(final(self).a, final(self).b) == compute_pure(old(self), bytes@)`.
-            // Once proved, combine with `spec::compute_pure_eq_spec` (which IS proved)
-            // to get the full `final == adler_spec` correctness.
-            // Architecture: introduce ghost variables tracking each phase of
-            // compute_pure (raw, main_bytes, remainder, chunked, rem_chunk,
-            // outer_chunks, the (b1, av1, bv1) post-outer-loop state, etc.) and
-            // thread them through the existing panic-freedom loop invariants.
+            // Architecture sketch:
+            //   let ghost spec_state = (b_init, av0, bv0);     // tracks (b1, av1, bv1) phase
+            //   for ci in 0..n_chunks { proof { spec_state = outer_step(a, spec_state, outer_chunks[ci]); } ... }
+            //   ... similarly for remainder, combine, trailing ...
+            // The challenge is making each loop's invariant tie the imperative
+            // (b, a_vec.0, b_vec.0) values to the corresponding ghost state without
+            // hitting SMT resource limits.
     {
         // The basic algorithm is, for every byte:
         //   a = (a + byte) % MOD
