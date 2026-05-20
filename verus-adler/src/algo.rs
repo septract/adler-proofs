@@ -25,7 +25,7 @@ use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
 verus! {
 
 impl Adler32 {
-    #[verifier::rlimit(300)]
+    #[verifier::rlimit(1200)]
     #[verifier::spinoff_prover]
     pub(crate) fn compute(&mut self, bytes: &[u8])
         requires old(self).wf(),
@@ -146,6 +146,19 @@ impl Adler32 {
             assert(CHUNK_SIZE == n_inner_per_chunk * 4) by (nonlinear_arith)
                 requires CHUNK_SIZE == 22208, n_inner_per_chunk == 5552;
         }
+        // Mutable ghost state tracking compute_pure progression.
+        let mut outer_state_g: Ghost<(nat, Seq<nat>, Seq<nat>)> =
+            Ghost((b_init, av0_g, bv0_g));
+        proof {
+            // At ci == 0, outer_state_g == outer_loop on no chunks == init.
+            assert(outer_chunks_g.take(0int) =~= Seq::<Seq<nat>>::empty());
+            assert(outer_loop(a_init, (b_init, av0_g, bv0_g), Seq::<Seq<nat>>::empty())
+                    == (b_init, av0_g, bv0_g));
+            assert(outer_state_g@ == outer_loop(a_init, (b_init, av0_g, bv0_g),
+                                                  outer_chunks_g.take(0int)));
+            assert(av0_g.len() == 4);
+            assert(bv0_g.len() == 4);
+        }
 
         // iterate over CHUNK_SIZE bytes at a time
         for ci in 0..n_chunks
@@ -161,6 +174,8 @@ impl Adler32 {
                 b <= 65535u32,                     // u16 view initially; < MOD after `b %= MOD`
                 forall|j: int| 0 <= j < 4 ==> #[trigger] a_vec.0[j] < MOD,
                 forall|j: int| 0 <= j < 4 ==> #[trigger] b_vec.0[j] < MOD,
+                // Theorem 1 invariant: a unchanged from init.
+                a as nat == a_init,
         {
             // SPEC: ci * CHUNK_SIZE < n_chunks * CHUNK_SIZE = chunk_end ≤ bytes.len().
             // Verus needs nonlinear arith to chain `ci < n_chunks` to `ci * K < n_chunks * K`.

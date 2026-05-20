@@ -1472,6 +1472,75 @@ pub proof fn inner_loop_mod_eq(
     }
 }
 
+/// Closed spec wrapper for `outer_loop` applied to a prefix. Closed so SMT
+/// doesn't pay for unfolding outer_loop when used in loop invariants.
+/// Use `outer_state_at_zero` and `outer_state_at_step` to reason about it.
+pub closed spec fn outer_state_at(
+    a: nat, b0: nat, av0: Seq<nat>, bv0: Seq<nat>,
+    outer_chunks: Seq<Seq<nat>>, k: int
+) -> (nat, Seq<nat>, Seq<nat>) {
+    outer_loop(a, (b0, av0, bv0), outer_chunks.take(k))
+}
+
+pub proof fn outer_state_at_zero(
+    a: nat, b0: nat, av0: Seq<nat>, bv0: Seq<nat>,
+    outer_chunks: Seq<Seq<nat>>
+)
+    ensures outer_state_at(a, b0, av0, bv0, outer_chunks, 0) == (b0, av0, bv0),
+{
+    reveal(outer_state_at);
+    assert(outer_chunks.take(0) =~= Seq::<Seq<nat>>::empty());
+}
+
+/// Step: outer_state_at(k+1) == outer_step(a, outer_state_at(k), outer_chunks[k]).
+pub proof fn outer_state_at_step(
+    a: nat, b0: nat, av0: Seq<nat>, bv0: Seq<nat>,
+    outer_chunks: Seq<Seq<nat>>, k: int
+)
+    requires 0 <= k < outer_chunks.len(),
+    ensures
+        outer_state_at(a, b0, av0, bv0, outer_chunks, k + 1)
+            == outer_step(a, outer_state_at(a, b0, av0, bv0, outer_chunks, k),
+                          outer_chunks[k]),
+    decreases k,
+{
+    reveal(outer_state_at);
+    if k == 0 {
+        assert(outer_chunks.take(0) =~= Seq::<Seq<nat>>::empty());
+        assert(outer_chunks.take(1) =~= seq![outer_chunks[0]]);
+        // outer_loop on [c0] = outer_loop(outer_step(init, c0), empty) = outer_step(init, c0)
+        let init = (b0, av0, bv0);
+        assert(outer_loop(a, init, seq![outer_chunks[0]])
+                == outer_loop(a, outer_step(a, init, outer_chunks[0]),
+                              seq![outer_chunks[0]].skip(1)));
+        assert(seq![outer_chunks[0]].skip(1) =~= Seq::<Seq<nat>>::empty());
+    } else {
+        // Inductive: take(k+1) and take(k) both peel off the first chunk.
+        // outer_loop(a, init, take(k+1))
+        //   = outer_loop(a, outer_step(a, init, take(k+1)[0]), take(k+1).skip(1))
+        //   = outer_loop(a, outer_step(a, init, outer_chunks[0]), outer_chunks.skip(1).take(k))
+        // Similarly outer_loop(a, init, take(k))
+        //   = outer_loop(a, outer_step(a, init, outer_chunks[0]), outer_chunks.skip(1).take(k-1))
+        assert(outer_chunks.take(k + 1).len() == k + 1);
+        assert(outer_chunks.take(k + 1)[0] == outer_chunks[0]);
+        assert(outer_chunks.take(k + 1).skip(1) =~= outer_chunks.skip(1).take(k));
+        assert(outer_chunks.take(k).len() == k);
+        assert(outer_chunks.take(k)[0] == outer_chunks[0]);
+        assert(outer_chunks.take(k).skip(1) =~= outer_chunks.skip(1).take(k - 1));
+        let stepped_init = outer_step(a, (b0, av0, bv0), outer_chunks[0]);
+        // Recurse on skip(1).
+        outer_state_at_step(a, stepped_init.0, stepped_init.1, stepped_init.2,
+                            outer_chunks.skip(1), k - 1);
+        // outer_state_at for skip(1) at k-1 corresponds to outer_loop on skip(1).take(k-1)
+        //                                          == outer_chunks.take(k).skip(1)
+        // outer_state_at for skip(1) at k corresponds to outer_loop on skip(1).take(k)
+        //                                          == outer_chunks.take(k+1).skip(1)
+        // The IH bridges them via outer_step on outer_chunks.skip(1)[k - 1].
+        // outer_chunks.skip(1)[k - 1] == outer_chunks[k].  ✓
+        assert(outer_chunks.skip(1)[k - 1] == outer_chunks[k]);
+    }
+}
+
 /// `inner_loop_chunks` distributes over concat. (Lean analog: implicit from foldl_append.)
 pub proof fn inner_loop_chunks_append(
     init: (Seq<nat>, Seq<nat>),
