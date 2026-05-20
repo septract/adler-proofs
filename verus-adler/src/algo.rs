@@ -468,6 +468,11 @@ impl Adler32 {
         // special-case the final chunk because it may be shorter than the rest
         let remainder_chunk_len = n_aligned - chunk_end;        // length of `remainder_chunk`
         let n_inner_remainder = remainder_chunk_len / 4;
+        // Ghost: post-outer-loop spec state (used as entry for the remainder inner loop).
+        let ghost outer_state_final = outer_state_at(a_init, b_init, av0_g, bv0_g,
+                                                       outer_chunks_g, n_chunks as int);
+        let ghost av_in_rem: Seq<nat> = outer_state_final.1;
+        let ghost bv_in_rem: Seq<nat> = outer_state_final.2;
         // n_inner_remainder < CHUNK_SIZE/4 = 5552, since remainder_chunk_len < CHUNK_SIZE.
         proof {
             assert(remainder_chunk_len < CHUNK_SIZE) by (nonlinear_arith)
@@ -484,6 +489,7 @@ impl Adler32 {
             ;
             assert(n_inner_remainder * 4 <= remainder_chunk_len) by (nonlinear_arith)
                 requires n_inner_remainder == remainder_chunk_len / 4,;
+            inner_state_at_zero(av_in_rem, bv_in_rem, rem_chunk_g);
         }
         for bj in 0..n_inner_remainder
             invariant
@@ -496,6 +502,18 @@ impl Adler32 {
                 forall|j: int| 0 <= j < 4 ==>
                     #[trigger] b_vec.0[j]
                         < MOD + bj * (MOD as int) + 255 * bj * (bj + 1) / 2,
+                // Theorem 1: a unchanged.
+                a as nat == a_init,
+                // Spec tracking via inner_state_at over rem_chunk_g.
+                av_in_rem.len() == 4, bv_in_rem.len() == 4,
+                inner_state_at(av_in_rem, bv_in_rem, rem_chunk_g, bj as nat).0.len() == 4,
+                inner_state_at(av_in_rem, bv_in_rem, rem_chunk_g, bj as nat).1.len() == 4,
+                forall|j: int| 0 <= j < 4 ==>
+                    #[trigger] a_vec.0[j] as nat
+                        == inner_state_at(av_in_rem, bv_in_rem, rem_chunk_g, bj as nat).0[j],
+                forall|j: int| 0 <= j < 4 ==>
+                    #[trigger] b_vec.0[j] as nat
+                        == inner_state_at(av_in_rem, bv_in_rem, rem_chunk_g, bj as nat).1[j],
         {
             assert(bj * 4 + 4 <= n_inner_remainder * 4) by (nonlinear_arith)
                 requires bj < n_inner_remainder,;
@@ -526,6 +544,42 @@ impl Adler32 {
                     + (bj + 1) * (MOD as int)
                     + 255 * (bj + 1) * (bj + 2) / 2
             by { }
+            // Theorem 1: advance inner_state_at for the remainder loop.
+            proof {
+                assert((bj + 1) * 4 <= rem_chunk_g.len()) by (nonlinear_arith)
+                    requires
+                        bj < n_inner_remainder,
+                        n_inner_remainder * 4 <= remainder_chunk_len,
+                        rem_chunk_g.len() == remainder_chunk_len as nat,
+                ;
+                inner_state_at_step(av_in_rem, bv_in_rem, rem_chunk_g, bj as nat);
+                let four = rem_chunk_g.subrange(bj as int * 4, (bj as int + 1) * 4);
+                // four[j] = rem_chunk_g[bj*4 + j] = main_bytes_g[chunked_len_g + bj*4 + j]
+                //         = raw[chunked_len_g + bj*4 + j] = bytes[chunked_len_g + bj*4 + j] as nat
+                //         = bytes[chunk_end + bj*4 + j] as nat = bytes[off + j] as nat = val.0[j] as nat
+                assert(rem_chunk_g == main_bytes_g.skip(chunked_len_g as int));
+                assert(rem_chunk_g.len() == main_bytes_g.len() - chunked_len_g);
+                assert(main_bytes_g.len() == main_len_g);
+                assert(rem_chunk_g.len() == remainder_chunk_len as nat);
+                assert(off == chunk_end + bj * 4);
+                assert(chunked_len_g == chunk_end as nat);
+                assert forall|j: int| 0 <= j < 4 implies four[j] == bytes[off + j] as nat by {
+                    // rem_chunk_g[k] == main_bytes_g[chunked_len_g + k] == raw[chunked_len_g + k]
+                    //                == bytes[chunked_len_g + k] as nat
+                    assert(four[j] == rem_chunk_g[bj as int * 4 + j]);
+                    assert(rem_chunk_g[bj as int * 4 + j]
+                            == main_bytes_g[chunked_len_g as int + bj as int * 4 + j]);
+                    assert(main_bytes_g == raw.take(main_len_g as int));
+                    assert(main_bytes_g[chunked_len_g as int + bj as int * 4 + j]
+                            == raw[chunked_len_g as int + bj as int * 4 + j]);
+                    assert(raw[chunked_len_g as int + bj as int * 4 + j]
+                            == bytes[chunked_len_g as int + bj as int * 4 + j] as nat);
+                    assert(chunked_len_g as int + bj as int * 4 + j == off as int + j);
+                }
+                assert forall|j: int| 0 <= j < 4 implies val.0[j] as nat == four[j] by {
+                    assert(val.0[j] == bytes[off + j] as u32);
+                }
+            }
         }
         // Post-remainder-loop bound: at exit, bj = n_inner_remainder; bounds on
         // a_vec, b_vec are at their largest values pre-mod-reduction.
