@@ -694,6 +694,240 @@ pub proof fn seq_sum_quad(c0: nat, c1: nat, c2: nat, c3: nat)
     assert(seq_sum(xs) == c0 + seq_sum(s123));
 }
 
+/// Helper: lane of (singleton + rest) at index i = c[i] :: lane(rest, i).
+pub proof fn lane_cons(c: Seq<nat>, rest: Seq<Seq<nat>>, i: int)
+    requires c.len() == 4, 0 <= i < 4,
+    ensures lane(seq![c] + rest, i) =~= seq![c[i]] + lane(rest, i),
+{
+    let chunks = seq![c] + rest;
+    assert(chunks.len() == 1 + rest.len());
+    assert(chunks[0] == c);
+    assert forall|k: int| 0 <= k < rest.len() implies chunks[k + 1] == rest[k] by {
+        assert(chunks[k + 1] == rest[k]);
+    }
+    // lane is map_values
+    assert(lane(chunks, i)[0] == c[i]);
+    assert forall|k: int| 1 <= k < chunks.len() implies lane(chunks, i)[k] == lane(rest, i)[k - 1] by {
+        assert(lane(chunks, i)[k] == chunks[k][i]);
+        assert(chunks[k] == rest[k - 1]);
+        assert(lane(rest, i)[k - 1] == rest[k - 1][i]);
+    }
+    let target = seq![c[i]] + lane(rest, i);
+    assert(target.len() == 1 + lane(rest, i).len());
+    assert(lane(rest, i).len() == rest.len());
+}
+
+/// The heart of theorem 2: for a sequence of 4-byte chunks,
+///   weighted_sum(chunks.flatten) + 1·av(1) + 2·av(2) + 3·av(3)
+///   == 4·(bv(0) + bv(1) + bv(2) + bv(3))
+/// where av(i) = sum(lane(chunks, i)) and bv(i) = weighted_sum(lane(chunks, i)).
+/// (Lean: `flat_weighted_sum_eq_lanes`.)
+pub proof fn flat_weighted_sum_eq_lanes(chunks: Seq<Seq<nat>>)
+    requires forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures
+        weighted_sum(chunks.flatten())
+            + 1 * seq_sum(lane(chunks, 1))
+            + 2 * seq_sum(lane(chunks, 2))
+            + 3 * seq_sum(lane(chunks, 3))
+            == 4 * (weighted_sum(lane(chunks, 0))
+                    + weighted_sum(lane(chunks, 1))
+                    + weighted_sum(lane(chunks, 2))
+                    + weighted_sum(lane(chunks, 3))),
+    decreases chunks.len(),
+{
+    if chunks.len() == 0 {
+        assert(chunks.flatten() =~= Seq::<nat>::empty());
+        assert(lane(chunks, 0) =~= Seq::<nat>::empty());
+        assert(lane(chunks, 1) =~= Seq::<nat>::empty());
+        assert(lane(chunks, 2) =~= Seq::<nat>::empty());
+        assert(lane(chunks, 3) =~= Seq::<nat>::empty());
+    } else {
+        let c = chunks[0];
+        let rest = chunks.skip(1);
+        assert(chunks.contains(c));
+        assert(c.len() == 4);
+        assert(forall|c2: Seq<nat>| rest.contains(c2) ==> chunks.contains(c2));
+        // Recursive call on rest
+        flat_weighted_sum_eq_lanes(rest);
+        // chunks =~= seq![c] + rest
+        assert(chunks =~= seq![c] + rest);
+        // chunks.flatten() = c + rest.flatten()
+        assert(chunks.flatten() =~= c + rest.flatten());
+        // lane(chunks, i) = c[i] :: lane(rest, i)
+        lane_cons(c, rest, 0);
+        lane_cons(c, rest, 1);
+        lane_cons(c, rest, 2);
+        lane_cons(c, rest, 3);
+        // weighted_sum(c + rest.flatten()) = ws(c) + rest.flatten().len() * sum(c) + ws(rest.flatten())
+        weighted_sum_append(c, rest.flatten());
+        // ws(c) closed form
+        assert(c =~= seq![c[0], c[1], c[2], c[3]]);
+        weighted_sum_quad(c[0], c[1], c[2], c[3]);
+        seq_sum_quad(c[0], c[1], c[2], c[3]);
+        // rest.flatten().len() = 4 * rest.len()
+        flatten_length_of_all_len4(rest);
+        // Now lane(seq![c] + rest, i) = seq![c[i]] + lane(rest, i).
+        // weighted_sum of cons: ws(seq![x] + ys) = (ys.len() + 1) * x + ws(ys)
+        // Need: ws(lane(chunks, i)) = (rest.len() + 1) * c[i] + ws(lane(rest, i)).
+        ws_cons_len4(c[0], rest, 0);
+        ws_cons_len4(c[1], rest, 1);
+        ws_cons_len4(c[2], rest, 2);
+        ws_cons_len4(c[3], rest, 3);
+        // Same for seq_sum:
+        sum_cons_len4(c[0], rest, 0);
+        sum_cons_len4(c[1], rest, 1);
+        sum_cons_len4(c[2], rest, 2);
+        sum_cons_len4(c[3], rest, 3);
+        // Explicit equalities for each lane.
+        assert(lane(chunks, 0) =~= seq![c[0]] + lane(rest, 0));
+        assert(lane(chunks, 1) =~= seq![c[1]] + lane(rest, 1));
+        assert(lane(chunks, 2) =~= seq![c[2]] + lane(rest, 2));
+        assert(lane(chunks, 3) =~= seq![c[3]] + lane(rest, 3));
+        // From ws_cons_len4/sum_cons_len4 + extensionality:
+        let n = rest.len() as int;
+        let sum_c = (c[0] + c[1] + c[2] + c[3]) as int;
+        let ws_0 = weighted_sum(lane(rest, 0)) as int;
+        let ws_1 = weighted_sum(lane(rest, 1)) as int;
+        let ws_2 = weighted_sum(lane(rest, 2)) as int;
+        let ws_3 = weighted_sum(lane(rest, 3)) as int;
+        let su_0 = seq_sum(lane(rest, 0)) as int;
+        let su_1 = seq_sum(lane(rest, 1)) as int;
+        let su_2 = seq_sum(lane(rest, 2)) as int;
+        let su_3 = seq_sum(lane(rest, 3)) as int;
+        let ws_rf = weighted_sum(rest.flatten()) as int;
+        // After ws_cons_len4 and lane_cons + extensionality:
+        assert(weighted_sum(lane(chunks, 0)) == (n + 1) * c[0] + ws_0);
+        assert(weighted_sum(lane(chunks, 1)) == (n + 1) * c[1] + ws_1);
+        assert(weighted_sum(lane(chunks, 2)) == (n + 1) * c[2] + ws_2);
+        assert(weighted_sum(lane(chunks, 3)) == (n + 1) * c[3] + ws_3);
+        assert(seq_sum(lane(chunks, 1)) == c[1] + su_1);
+        assert(seq_sum(lane(chunks, 2)) == c[2] + su_2);
+        assert(seq_sum(lane(chunks, 3)) == c[3] + su_3);
+        // weighted_sum(chunks.flatten()) = ws(c) + 4n*sum_c + ws_rf  (via append + quad + len)
+        assert(rest.flatten().len() == 4 * n);
+        assert(seq_sum(c) == sum_c);
+        assert(weighted_sum(c) == 4 * c[0] + 3 * c[1] + 2 * c[2] + c[3]);
+        assert(chunks.flatten() =~= c + rest.flatten());
+        // weighted_sum_append gives: ws(c + rest.flatten()) = ws(c) + rest.flatten().len() * sum(c) + ws(rest.flatten())
+        assert(weighted_sum(chunks.flatten())
+                == weighted_sum(c) + (rest.flatten().len() as int) * (seq_sum(c) as int)
+                   + weighted_sum(rest.flatten()));
+        // Substitute the closed forms:
+        assert(weighted_sum(chunks.flatten()) as int
+                == 4 * c[0] + 3 * c[1] + 2 * c[2] + c[3] + (4 * n) * sum_c + ws_rf);
+        // Multiplication distributes:
+        assert((4 * n) * sum_c == 4 * n * sum_c) by (nonlinear_arith);
+        // Now expand LHS:
+        // LHS = (4c0+3c1+2c2+c3) + 4n*sum_c + ws_rf + 1*(c1+su_1) + 2*(c2+su_2) + 3*(c3+su_3)
+        //     = 4c0+3c1+2c2+c3 + 4n*sum_c + ws_rf + c1+2c2+3c3 + su_1+2*su_2+3*su_3
+        //     = 4c0+4c1+4c2+4c3 + 4n*sum_c + ws_rf + su_1+2*su_2+3*su_3
+        //     = 4*sum_c + 4n*sum_c + (ws_rf + su_1+2*su_2+3*su_3)
+        //     = 4*(n+1)*sum_c + IH_LHS
+        let ih_lhs = ws_rf + su_1 + 2 * su_2 + 3 * su_3;
+        let lhs_target = 4 * c[0] + 3 * c[1] + 2 * c[2] + c[3] + 4 * n * sum_c + ws_rf
+                        + c[1] + su_1 + 2 * c[2] + 2 * su_2 + 3 * c[3] + 3 * su_3;
+        assert(lhs_target == 4 * sum_c + 4 * n * sum_c + ih_lhs);
+        assert(4 * sum_c + 4 * n * sum_c == 4 * (n + 1) * sum_c) by (nonlinear_arith);
+        assert(lhs_target == 4 * (n + 1) * sum_c + ih_lhs);
+        // Now expand RHS:
+        // RHS = 4*((n+1)*c0 + ws_0 + (n+1)*c1 + ws_1 + (n+1)*c2 + ws_2 + (n+1)*c3 + ws_3)
+        //     = 4*((n+1)*(c0+c1+c2+c3) + (ws_0+ws_1+ws_2+ws_3))
+        //     = 4*(n+1)*sum_c + 4*(ws_0+ws_1+ws_2+ws_3)
+        //     = 4*(n+1)*sum_c + IH_RHS
+        let ih_rhs = 4 * (ws_0 + ws_1 + ws_2 + ws_3);
+        assert((n + 1) * c[0] + (n + 1) * c[1] + (n + 1) * c[2] + (n + 1) * c[3]
+                == (n + 1) * sum_c)
+        by {
+            let p01 = (c[0] + c[1]) as int;
+            let p23 = (c[2] + c[3]) as int;
+            assert((n + 1) * c[0] + (n + 1) * c[1] == (n + 1) * p01) by (nonlinear_arith)
+                requires p01 == (c[0] + c[1]) as int,;
+            assert((n + 1) * c[2] + (n + 1) * c[3] == (n + 1) * p23) by (nonlinear_arith)
+                requires p23 == (c[2] + c[3]) as int,;
+            assert((n + 1) * p01 + (n + 1) * p23 == (n + 1) * (p01 + p23))
+                by (nonlinear_arith);
+            assert(p01 + p23 == sum_c);
+        }
+        // IH (already established via recursive call):
+        //   ws_rf + 1*su_1 + 2*su_2 + 3*su_3 == 4*(ws_0 + ws_1 + ws_2 + ws_3)
+        // i.e., ih_lhs == ih_rhs.
+        assert(ih_lhs == ih_rhs);
+        // Now tie it together. Walk the LHS step by step.
+        let lhs = weighted_sum(chunks.flatten()) as int
+                + 1 * seq_sum(lane(chunks, 1)) as int
+                + 2 * seq_sum(lane(chunks, 2)) as int
+                + 3 * seq_sum(lane(chunks, 3)) as int;
+        let rhs = 4 * (weighted_sum(lane(chunks, 0)) as int
+                       + weighted_sum(lane(chunks, 1)) as int
+                       + weighted_sum(lane(chunks, 2)) as int
+                       + weighted_sum(lane(chunks, 3)) as int);
+        // Substitute known equalities (Verus should pick these up from the asserts above).
+        assert(lhs == (4 * c[0] + 3 * c[1] + 2 * c[2] + c[3] + 4 * n * sum_c + ws_rf)
+                       + 1 * (c[1] + su_1)
+                       + 2 * (c[2] + su_2)
+                       + 3 * (c[3] + su_3));
+        // Algebra: collapse to 4*(n+1)*sum_c + ih_lhs.
+        assert(lhs == 4 * c[0] + 4 * c[1] + 4 * c[2] + 4 * c[3]
+                       + 4 * n * sum_c + ws_rf + su_1 + 2 * su_2 + 3 * su_3);
+        assert(4 * c[0] + 4 * c[1] + 4 * c[2] + 4 * c[3] == 4 * sum_c);
+        assert(lhs == 4 * sum_c + 4 * n * sum_c + ws_rf + su_1 + 2 * su_2 + 3 * su_3);
+        assert(4 * sum_c + 4 * n * sum_c == 4 * (n + 1) * sum_c) by (nonlinear_arith);
+        assert(lhs == 4 * (n + 1) * sum_c + ih_lhs);
+        // RHS:
+        assert(rhs == 4 * ((n + 1) * c[0] + ws_0
+                           + (n + 1) * c[1] + ws_1
+                           + (n + 1) * c[2] + ws_2
+                           + (n + 1) * c[3] + ws_3));
+        assert(rhs == 4 * ((n + 1) * sum_c) + 4 * (ws_0 + ws_1 + ws_2 + ws_3))
+            by (nonlinear_arith)
+            requires
+                (n + 1) * c[0] + (n + 1) * c[1] + (n + 1) * c[2] + (n + 1) * c[3]
+                    == (n + 1) * sum_c,
+                rhs == 4 * ((n + 1) * c[0] + ws_0
+                           + (n + 1) * c[1] + ws_1
+                           + (n + 1) * c[2] + ws_2
+                           + (n + 1) * c[3] + ws_3),
+        ;
+        assert(4 * ((n + 1) * sum_c) == 4 * (n + 1) * sum_c) by (nonlinear_arith);
+        assert(rhs == 4 * (n + 1) * sum_c + ih_rhs);
+        // lhs == rhs since ih_lhs == ih_rhs.
+        assert(lhs == rhs);
+    }
+}
+
+/// Helper: weighted_sum of (singleton + lane(rest, i)).
+proof fn ws_cons_len4(x: nat, rest: Seq<Seq<nat>>, i: int)
+    requires
+        0 <= i < 4,
+        forall|c: Seq<nat>| rest.contains(c) ==> c.len() == 4,
+    ensures
+        weighted_sum(seq![x] + lane(rest, i))
+            == (rest.len() + 1) * x + weighted_sum(lane(rest, i)),
+{
+    let s = seq![x] + lane(rest, i);
+    assert(s.len() == 1 + lane(rest, i).len());
+    assert(lane(rest, i).len() == rest.len());
+    assert(s.len() == 1 + rest.len());
+    assert(s[0] == x);
+    assert(s.skip(1) =~= lane(rest, i));
+    // weighted_sum(s) = s.len() * s[0] + weighted_sum(s.skip(1))
+    //                = (rest.len() + 1) * x + weighted_sum(lane(rest, i))
+}
+
+/// Helper: seq_sum of (singleton + lane(rest, i)).
+proof fn sum_cons_len4(x: nat, rest: Seq<Seq<nat>>, i: int)
+    requires
+        0 <= i < 4,
+        forall|c: Seq<nat>| rest.contains(c) ==> c.len() == 4,
+    ensures
+        seq_sum(seq![x] + lane(rest, i))
+            == x + seq_sum(lane(rest, i)),
+{
+    let s = seq![x] + lane(rest, i);
+    assert(s[0] == x);
+    assert(s.skip(1) =~= lane(rest, i));
+}
+
 /// The vector inner loop, viewed lane-by-lane, equals `trailing_loop` on that
 /// lane's bytes. The "vector = 4 parallel scalars" decomposition.
 /// (Lean: `inner_loop_lane_eq`.)
