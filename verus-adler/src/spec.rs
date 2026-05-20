@@ -1380,6 +1380,117 @@ pub proof fn inner_combine_from_zero(
     assert(b_post % m == r_b % m);
 }
 
+/// outer_loop on empty chunks returns the initial state.
+pub proof fn outer_loop_empty(a: nat, state: (nat, Seq<nat>, Seq<nat>))
+    ensures outer_loop(a, state, Seq::<Seq<nat>>::empty()) == state,
+{
+}
+
+/// `chunks_of(s, n)` properties: when n > 0 and s.len() % n == 0, every chunk
+/// has length n, and flatten recovers s.
+pub proof fn chunks_of_chunks_len(s: Seq<nat>, n: nat)
+    requires n > 0,
+    ensures forall|c: Seq<nat>| chunks_of(s, n).contains(c) ==> c.len() == n,
+    decreases s.len(),
+{
+    if s.len() < n {
+        // chunks_of returns empty
+        assert(chunks_of(s, n) =~= Seq::<Seq<nat>>::empty());
+    } else {
+        // chunks_of returns [s.take(n)] + chunks_of(s.skip(n), n)
+        chunks_of_chunks_len(s.skip(n as int), n);
+        // s.take(n) has length n (since s.len() >= n)
+        assert(s.take(n as int).len() == n);
+        let cs = chunks_of(s, n);
+        assert(cs =~= seq![s.take(n as int)] + chunks_of(s.skip(n as int), n));
+        // Every element is either s.take(n) (length n) or from the recursive call (length n by IH).
+        assert forall|c: Seq<nat>| cs.contains(c) implies c.len() == n by {
+            if c == s.take(n as int) {
+                assert(c.len() == n);
+            } else {
+                assert(chunks_of(s.skip(n as int), n).contains(c));
+                assert(c.len() == n);
+            }
+        }
+    }
+}
+
+/// `chunks_of(s, n).flatten() == s` when n > 0 and s.len() % n == 0.
+pub proof fn chunks_of_flatten(s: Seq<nat>, n: nat)
+    requires n > 0, s.len() % n == 0,
+    ensures chunks_of(s, n).flatten() == s,
+    decreases s.len(),
+{
+    if s.len() < n {
+        // s.len() % n == 0 and s.len() < n ⇒ s.len() == 0
+        assert(s.len() == 0) by (nonlinear_arith)
+            requires s.len() < n, s.len() % n == 0, n > 0,;
+        assert(chunks_of(s, n) =~= Seq::<Seq<nat>>::empty());
+        assert(s =~= Seq::<nat>::empty());
+    } else {
+        // s.skip(n).len() = s.len() - n; (s.len() - n) % n == 0 since s.len() % n == 0.
+        assert(((s.len() - n) as int) % (n as int) == 0) by (nonlinear_arith)
+            requires s.len() >= n, s.len() % n == 0, n > 0,;
+        assert(s.skip(n as int).len() % n == 0);
+        chunks_of_flatten(s.skip(n as int), n);
+        let cs = chunks_of(s, n);
+        let first = s.take(n as int);
+        let rest = chunks_of(s.skip(n as int), n);
+        assert(cs =~= seq![first] + rest);
+        assert(cs[0] == first);
+        assert(cs.drop_first() =~= rest);
+        // Seq::flatten unfolds to cs[0] + cs.drop_first().flatten()
+        assert(cs.flatten() =~= first + rest.flatten());
+        // rest.flatten() == s.skip(n) by IH
+        assert(rest.flatten() == s.skip(n as int));
+        // s.take(n) + s.skip(n) == s
+        assert(first + s.skip(n as int) =~= s);
+    }
+}
+
+/// Inner-loop + combine + trailing scalar loop, all from zero state. The full
+/// pipeline for inputs that fit in a single rem_chunk pass (no outer-loop
+/// iteration). (Lean: `inner_combine_trailing_from_zero`.)
+pub proof fn inner_combine_trailing_from_zero(
+    a: nat, b: nat, chunks: Seq<Seq<nat>>, trailing: Seq<nat>
+)
+    requires forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures
+        ({
+            let av0 = Seq::new(4, |k: int| 0nat);
+            let bv0 = Seq::new(4, |k: int| 0nat);
+            let (av, bv) = inner_loop_chunks((av0, bv0), chunks);
+            let av_m = vec_mod(av);
+            let bv_m = vec_mod(bv);
+            let n: nat = (chunks.len() * 4) as nat;
+            let b_pre: nat = (b + n * a) % adler_mod();
+            let (a_post, b_post) = combine(a, b_pre, av_m, bv_m);
+            let (a_final, b_final) = trailing_loop((a_post, b_post), trailing);
+            a_final % adler_mod()
+                == trailing_loop((a, b), chunks.flatten() + trailing).0 % adler_mod()
+            && b_final % adler_mod()
+                == trailing_loop((a, b), chunks.flatten() + trailing).1 % adler_mod()
+        }),
+{
+    let av0 = Seq::new(4, |k: int| 0nat);
+    let bv0 = Seq::new(4, |k: int| 0nat);
+    inner_loop_chunks_len4((av0, bv0), chunks);
+    let (av, bv) = inner_loop_chunks((av0, bv0), chunks);
+    let av_m = vec_mod(av);
+    let bv_m = vec_mod(bv);
+    let n: nat = (chunks.len() * 4) as nat;
+    let b_pre: nat = (b + n * a) % adler_mod();
+    let (a_post, b_post) = combine(a, b_pre, av_m, bv_m);
+    let flat = chunks.flatten();
+    inner_combine_from_zero(a, b, chunks);
+    let s: (nat, nat) = (a_post, b_post);
+    let sp: (nat, nat) = trailing_loop((a, b), flat);
+    assert(s.0 % adler_mod() == sp.0 % adler_mod());
+    assert(s.1 % adler_mod() == sp.1 % adler_mod());
+    trailing_loop_mod_eq(s, sp, trailing);
+    trailing_loop_append((a, b), flat, trailing);
+}
+
 /// (a + s0 + s1 + s2 + s3) % m == (a + (s0 % m) + (s1 % m) + (s2 % m) + (s3 % m)) % m.
 proof fn sum_mod_chain(a: nat, s0: nat, s1: nat, s2: nat, s3: nat, m: nat)
     requires m > 0,
@@ -1600,6 +1711,123 @@ pub proof fn inner_loop_lane_eq(
         // trailing_loop unfolds: trailing_loop(init, lane) when lane.len() > 0
         //   = trailing_loop(trailing_step(init, lane[0]), lane.skip(1))
     }
+}
+
+/// Theorem 2 (short case): `compute_pure` agrees with `adler_spec` for inputs
+/// that fit in a single rem_chunk pass (no outer-loop iteration).
+/// (Lean: `compute_pure_eq_spec_short`.)
+pub proof fn compute_pure_eq_spec_short(init: (nat, nat), bytes: Seq<u8>)
+    requires
+        init.0 < adler_mod(),
+        init.1 < adler_mod(),
+        bytes.len() < chunk_size(),
+    ensures compute_pure(init, bytes) == adler_spec(init, bytes),
+{
+    let m = adler_mod();
+    let (a, b) = init;
+    let raw: Seq<nat> = bytes.map_values(|x: u8| x as nat);
+    let trail_len = raw.len() % 4;
+    let main_len = (raw.len() - trail_len) as nat;
+    let main_bytes = raw.take(main_len as int);
+    let remainder = raw.skip(main_len as int);
+    let chunk_rem = main_len % chunk_size();
+    let chunked_len = (main_len - chunk_rem) as nat;
+    let chunked = main_bytes.take(chunked_len as int);
+    let rem_chunk = main_bytes.skip(chunked_len as int);
+    // Key fact: main_len < CHUNK_SIZE.
+    assert(raw.len() == bytes.len());
+    assert(main_len <= raw.len());
+    assert(main_len < chunk_size());
+    // chunk_rem = main_len % CHUNK_SIZE = main_len  (since main_len < CHUNK_SIZE)
+    assert(chunk_rem == main_len) by (nonlinear_arith)
+        requires
+            chunk_rem == main_len % chunk_size(),
+            main_len < chunk_size(),
+            chunk_size() > 0,
+    ;
+    assert(chunked_len == 0);
+    assert(chunked =~= Seq::<nat>::empty());
+    assert(rem_chunk =~= main_bytes);
+    // outer_chunks = chunks_of(empty, CHUNK_SIZE) = empty.
+    let outer_chunks = chunks_of(chunked, chunk_size());
+    assert(outer_chunks =~= Seq::<Seq<nat>>::empty());
+    let av0 = Seq::new(4, |i: int| 0nat);
+    let bv0 = Seq::new(4, |i: int| 0nat);
+    // outer_loop on empty returns (b, av0, bv0).
+    outer_loop_empty(a, (b, av0, bv0));
+    let (b1, av1, bv1) = outer_loop(a, (b, av0, bv0), outer_chunks);
+    assert(b1 == b && av1 == av0 && bv1 == bv0);
+    // inner_loop on rem_chunk == inner_loop on main_bytes (since rem_chunk == main_bytes).
+    let (av2, bv2) = inner_loop((av1, bv1), rem_chunk);
+    // rem_chunk.len() == main_bytes.len() == main_len.
+    assert(rem_chunk.len() == main_bytes.len());
+    assert(main_bytes.len() == main_len);
+    // main_len % 4 == 0  (raw.len() - raw.len() % 4 is divisible by 4)
+    assert(main_len % 4 == 0) by (nonlinear_arith)
+        requires
+            main_len == raw.len() - raw.len() % 4,;
+    // Connect inner_loop (flat) to inner_loop_chunks via chunks_of(rem_chunk, 4).
+    let rc_chunks = chunks_of(rem_chunk, 4);
+    chunks_of_chunks_len(rem_chunk, 4);
+    chunks_of_flatten(rem_chunk, 4);
+    assert(rc_chunks.flatten() == rem_chunk);
+    inner_loop_chunks_eq_flat((av0, bv0), rc_chunks);
+    assert(inner_loop_chunks((av0, bv0), rc_chunks) == inner_loop((av0, bv0), rem_chunk));
+    assert(inner_loop_chunks((av0, bv0), rc_chunks) == (av2, bv2));
+    // Now apply inner_combine_trailing_from_zero with chunks = rc_chunks, trailing = remainder.
+    inner_combine_trailing_from_zero(a, b, rc_chunks, remainder);
+    // Conclusion: with n = rc_chunks.len() * 4,
+    //   trailing_loop((a4, b4), remainder)   (= (a5, b5))
+    //   ≡ trailing_loop((a, b), rc_chunks.flatten() + remainder) (mod MOD)
+    // And rc_chunks.flatten() + remainder == rem_chunk + remainder == main_bytes + remainder == raw.
+    assert(rem_chunk + remainder =~= raw) by {
+        assert(main_bytes + remainder =~= raw);
+        assert(rem_chunk =~= main_bytes);
+    }
+    // n = rc_chunks.len() * 4 == rem_chunk.len() == main_len.
+    flatten_length_of_all_len4(rc_chunks);
+    let n: nat = (rc_chunks.len() * 4) as nat;
+    assert(rc_chunks.flatten().len() == n);
+    assert(rem_chunk.len() == n);
+    // b2 in compute_pure = (b1 + rem_chunk.len() * a) % MOD = (b + main_len * a) % MOD = b_pre.
+    let b2: nat = (b1 + rem_chunk.len() * a) % adler_mod();
+    let b_pre: nat = (b + n * a) % adler_mod();
+    assert(b1 == b);
+    assert(rem_chunk.len() == n);
+    assert(b2 == b_pre);
+    // compute_pure's combine uses (av3, bv3) = (vec_mod(av2), vec_mod(bv2)) and b2.
+    // inner_combine_trailing_from_zero's combine uses the same.
+    let av3 = vec_mod(av2);
+    let bv3 = vec_mod(bv2);
+    let (a4, b4) = combine(a, b2, av3, bv3);
+    let (a5, b5) = trailing_loop((a4, b4), remainder);
+    let r = trailing_loop((a, b), rc_chunks.flatten() + remainder);
+    assert(a5 % adler_mod() == r.0 % adler_mod());
+    assert(b5 % adler_mod() == r.1 % adler_mod());
+    // r == trailing_loop((a, b), raw).
+    assert(rc_chunks.flatten() + remainder =~= raw);
+    let tl = trailing_loop((a, b), raw);
+    assert(r == tl);
+    // adler_run = trailing_loop % MOD given init < MOD.
+    adler_run_eq_trailing_loop_mod_of_lt((a, b), raw);
+    let ar = adler_run((a, b), raw);
+    assert(ar.0 == tl.0 % adler_mod());
+    assert(ar.1 == tl.1 % adler_mod());
+    // adler_spec((a,b), bytes) == adler_run((a,b), raw).
+    assert(adler_spec((a, b), bytes) == ar);
+    // compute_pure((a,b), bytes) == (a5 % MOD, b5 % MOD).
+    let cp = compute_pure((a, b), bytes);
+    assert(cp == (a5 % adler_mod(), b5 % adler_mod()));
+    // (a5 % MOD, b5 % MOD) == (tl.0 % MOD, tl.1 % MOD) == ar.
+    assert(a5 % adler_mod() == tl.0 % adler_mod());
+    assert(b5 % adler_mod() == tl.1 % adler_mod());
+    // Need extra: (a5 % MOD) % MOD == a5 % MOD (mod-idempotence)
+    assert((a5 % adler_mod()) % adler_mod() == a5 % adler_mod()) by (nonlinear_arith)
+        requires adler_mod() > 0,;
+    assert((b5 % adler_mod()) % adler_mod() == b5 % adler_mod()) by (nonlinear_arith)
+        requires adler_mod() > 0,;
+    assert(cp.0 == ar.0);
+    assert(cp.1 == ar.1);
 }
 
 // TODO Milestone 3: the two theorems below are unproven. We deliberately
