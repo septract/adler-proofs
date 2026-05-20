@@ -16,8 +16,8 @@ use crate::spec::{
     adler_mod, adler_run, adler_spec, adler_step, adler_run_snoc, compute_pure,
     compute_pure_eq_spec, chunk_size, inner_step, inner_loop, inner_loop_chunks,
     outer_step, outer_loop, trailing_step, trailing_loop, combine, vec_mod,
-    chunks_of, chunks_of_chunks_len, chunks_of_flatten, inner_loop_len4,
-    inner_loop_chunks_len4, outer_loop_len4,
+    chunks_of, chunks_of_chunks_len, chunks_of_flatten, chunks_of_len,
+    chunks_of_index, inner_loop_len4, inner_loop_chunks_len4, outer_loop_len4,
 };
 
 use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
@@ -25,19 +25,37 @@ use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
 verus! {
 
 impl Adler32 {
+    #[verifier::rlimit(300)]
+    #[verifier::spinoff_prover]
     pub(crate) fn compute(&mut self, bytes: &[u8])
         requires old(self).wf(),
         ensures
             final(self).wf(),
-            // OPEN: Theorem 1 — `(final(self).a, final(self).b) == compute_pure(old(self), bytes@)`.
-            // Architecture sketch:
-            //   let ghost spec_state = (b_init, av0, bv0);     // tracks (b1, av1, bv1) phase
-            //   for ci in 0..n_chunks { proof { spec_state = outer_step(a, spec_state, outer_chunks[ci]); } ... }
-            //   ... similarly for remainder, combine, trailing ...
-            // The challenge is making each loop's invariant tie the imperative
-            // (b, a_vec.0, b_vec.0) values to the corresponding ghost state without
-            // hitting SMT resource limits.
+            // Theorem 1: compute matches compute_pure. Composes with Theorem 2
+            // (spec::compute_pure_eq_spec) to give full final == adler_spec.
+            (final(self).a as nat, final(self).b as nat)
+                == compute_pure((old(self).a as nat, old(self).b as nat), bytes@),
     {
+        let ghost a_init: nat = self.a as nat;
+        let ghost b_init: nat = self.b as nat;
+        let ghost raw: Seq<nat> = bytes@.map_values(|x: u8| x as nat);
+        let ghost main_len_g: nat = (raw.len() - raw.len() % 4) as nat;
+        let ghost chunk_rem_g: nat = main_len_g % chunk_size();
+        let ghost chunked_len_g: nat = (main_len_g - chunk_rem_g) as nat;
+        let ghost main_bytes_g: Seq<nat> = raw.take(main_len_g as int);
+        let ghost remainder_g: Seq<nat> = raw.skip(main_len_g as int);
+        let ghost chunked_g: Seq<nat> = main_bytes_g.take(chunked_len_g as int);
+        let ghost rem_chunk_g: Seq<nat> = main_bytes_g.skip(chunked_len_g as int);
+        let ghost outer_chunks_g: Seq<Seq<nat>> = chunks_of(chunked_g, chunk_size());
+        let ghost av0_g: Seq<nat> = Seq::new(4, |i: int| 0nat);
+        let ghost bv0_g: Seq<nat> = Seq::new(4, |i: int| 0nat);
+        proof {
+            assert(raw.len() == bytes@.len());
+            assert(bytes@.len() == bytes.len());
+            assert(raw.len() == bytes.len());
+            assert(a_init < adler_mod());
+            assert(b_init < adler_mod());
+        }
         // The basic algorithm is, for every byte:
         //   a = (a + byte) % MOD
         //   b = (b + a) % MOD

@@ -13,6 +13,7 @@ use vstd::arithmetic::div_mod::{
     lemma_mod_bound, lemma_add_mod_noop, lemma_mod_adds,
     lemma_mul_mod_noop_left, lemma_mul_mod_noop_right, lemma_mul_mod_noop_general,
 };
+use vstd::seq::{axiom_seq_add_index1, axiom_seq_add_index2};
 
 verus! {
 
@@ -1766,6 +1767,143 @@ pub proof fn chunks_of_chunks_len(s: Seq<nat>, n: nat)
                 assert(c.len() == n);
             }
         }
+    }
+}
+
+/// `chunks_of(s, n).len() == s.len() / n` when n > 0 and s.len() % n == 0.
+pub proof fn chunks_of_len(s: Seq<nat>, n: nat)
+    requires n > 0, s.len() % n == 0,
+    ensures chunks_of(s, n).len() == s.len() / n,
+    decreases s.len(),
+{
+    if s.len() < n {
+        assert(s.len() == 0) by (nonlinear_arith)
+            requires s.len() < n, s.len() % n == 0, n > 0,;
+        assert(chunks_of(s, n) =~= Seq::<Seq<nat>>::empty());
+        assert(s.len() / n == 0) by (nonlinear_arith)
+            requires s.len() == 0, n > 0,;
+    } else {
+        assert(((s.len() - n) as int) % (n as int) == 0) by (nonlinear_arith)
+            requires s.len() >= n, s.len() % n == 0, n > 0,;
+        assert(s.skip(n as int).len() % n == 0);
+        chunks_of_len(s.skip(n as int), n);
+        let rest_len = s.skip(n as int).len();
+        let cs = chunks_of(s, n);
+        assert(cs =~= seq![s.take(n as int)] + chunks_of(s.skip(n as int), n));
+        assert(cs.len() == 1 + (rest_len / n));
+        assert(s.len() / n == 1 + rest_len / n) by (nonlinear_arith)
+            requires
+                rest_len == s.len() - n,
+                s.len() % n == 0,
+                rest_len % n == 0,
+                s.len() >= n,
+                n > 0,
+        ;
+    }
+}
+
+/// Indexing into chunks_of. (Lean: implicit via `toChunks_chunks_*`.)
+pub proof fn chunks_of_index(s: Seq<nat>, n: nat, i: int)
+    requires
+        n > 0,
+        s.len() % n == 0,
+        0 <= i,
+        (i + 1) * n <= s.len(),
+    ensures chunks_of(s, n)[i] == s.subrange(i * n, (i + 1) * n),
+    decreases i,
+{
+    let mi = n as int;
+    if i == 0 {
+        assert(s.len() >= n) by (nonlinear_arith) requires (i + 1) * n <= s.len(), i == 0,;
+        let cs = chunks_of(s, n);
+        let head = seq![s.take(n as int)];
+        let rest = chunks_of(s.skip(n as int), n);
+        assert(cs =~= head + rest);
+        assert(head.len() == 1);
+        assert(head[0] == s.take(n as int));
+        axiom_seq_add_index1(head, rest, 0);
+        assert((head + rest)[0] == head[0]);
+        assert(cs[0] == s.take(n as int));
+        assert(s.take(n as int) =~= s.subrange(0, n as int));
+        assert(s.take(n as int) == s.subrange(0, n as int));
+        let i_int: int = i;
+        let n_int: int = n as int;
+        assert(i_int * n_int == 0) by (nonlinear_arith) requires i_int == 0,;
+        assert((i_int + 1) * n_int == n_int) by (nonlinear_arith) requires i_int == 0,;
+        assert(s.subrange(i_int * n_int, (i_int + 1) * n_int) =~= s.subrange(0, n as int));
+        assert(cs[i_int] == s.subrange(i_int * n_int, (i_int + 1) * n_int));
+    } else {
+        assert(s.len() >= n) by (nonlinear_arith)
+            requires (i + 1) * n <= s.len(), i >= 1, n > 0,;
+        // chunks_of(s, n) = [s.take(n)] + chunks_of(s.skip(n), n).
+        let cs = chunks_of(s, n);
+        let head = seq![s.take(n as int)];
+        let rest = chunks_of(s.skip(n as int), n);
+        assert(cs =~= head + rest);
+        assert(head.len() == 1);
+        // s.skip(n).len() % n == 0
+        assert(((s.len() - n) as int) % (n as int) == 0) by (nonlinear_arith)
+            requires s.len() >= n, s.len() % n == 0, n > 0,;
+        assert(s.skip(n as int).len() == s.len() - n);
+        assert(s.skip(n as int).len() % n == 0);
+        // Recursive structural fact about rest's length.
+        chunks_of_len(s.skip(n as int), n);
+        assert(rest.len() == s.skip(n as int).len() / n);
+        // Need i to be in head.len() .. head.len() + rest.len() = [1, 1 + rest.len()).
+        // Establish that i is in range for axiom_seq_add_index2.
+        assert(1 <= i < 1 + rest.len()) by {
+            // i >= 1 by case.
+            // i < 1 + rest.len(): need (i + 1) * n <= s.len() ⇒ i + 1 <= s.len() / n
+            // and s.len() / n == 1 + rest.len() (from chunks_of_len above)
+            chunks_of_len(s, n);
+            assert(s.len() / n == 1 + rest.len()) by (nonlinear_arith)
+                requires
+                    rest.len() == s.skip(n as int).len() / n,
+                    s.skip(n as int).len() == s.len() - n,
+                    s.len() % n == 0,
+                    s.len() >= n,
+                    n > 0,
+            ;
+            assert(i + 1 <= s.len() / n) by (nonlinear_arith)
+                requires (i + 1) * n <= s.len(), n > 0,;
+        }
+        axiom_seq_add_index2(head, rest, i);
+        assert((head + rest)[i] == rest[i - 1]);
+        assert(cs[i] == rest[i - 1]);
+        // Recurse.
+        assert(((s.len() - n) as int) % (n as int) == 0) by (nonlinear_arith)
+            requires s.len() >= n, s.len() % n == 0, n > 0,;
+        assert(s.skip(n as int).len() % n == 0);
+        assert((i - 1 + 1) * n + n == (i + 1) * n) by (nonlinear_arith);
+        assert((i - 1 + 1) * n <= s.skip(n as int).len()) by (nonlinear_arith)
+            requires
+                (i + 1) * n <= s.len(),
+                s.skip(n as int).len() == s.len() - n,
+                n > 0,
+        ;
+        chunks_of_index(s.skip(n as int), n, i - 1);
+        // rest[i-1] == s.skip(n).subrange((i-1)*n, i*n)
+        // Need: s.skip(n).subrange((i-1)*n, i*n) =~= s.subrange(i*n, (i+1)*n)
+        assert(i * n - (i - 1) * n == n) by (nonlinear_arith);
+        assert forall|k: int| 0 <= k < n implies #[trigger]
+            s.skip(n as int).subrange((i - 1) * n, i * n)[k]
+                == s.subrange(i * n, (i + 1) * n)[k] by {
+            assert((i - 1) * n + n == i * n) by (nonlinear_arith);
+        }
+        assert(s.skip(n as int).subrange((i - 1) * n, i * n).len()
+                == s.subrange(i * n, (i + 1) * n).len()) by {
+            assert(i * n - (i - 1) * n == n) by (nonlinear_arith);
+            assert((i + 1) * n - i * n == n) by (nonlinear_arith);
+        }
+        assert(s.skip(n as int).subrange((i - 1) * n, i * n)
+                =~= s.subrange(i * n, (i + 1) * n));
+        // Chain the equalities: cs[i] == rest[i - 1] (above) ==
+        //   s.skip(n).subrange((i-1)*n, i*n)  (by recursive call) ==
+        //   s.subrange(i*n, (i+1)*n)  (by extensionality just proven).
+        assert(rest[i - 1] == s.skip(n as int).subrange((i - 1) * n, i * n));
+        assert(s.skip(n as int).subrange((i - 1) * n, i * n)
+                == s.subrange(i * n, (i + 1) * n));
+        assert(cs[i] == s.subrange(i * n, (i + 1) * n));
     }
 }
 
