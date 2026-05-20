@@ -1,12 +1,39 @@
-//! Adler-32 specification — the byte-at-a-time mod-MOD formula.
+//! Adler-32 specification and proof of correctness for the chunked pure model.
 //!
-//! This mirrors `adler32_spec` in `proofs/Adler/Correctness.lean`:
-//! state `(a, b) : Nat × Nat`, step
-//! ```text
-//!   a := (a + byte) % MOD
-//!   b := (b + a)    % MOD
-//! ```
-//! starting from `(self.a, self.b)`.
+//! ## Three layers
+//!
+//! 1. **`adler_spec`** — the textbook byte-at-a-time mod-MOD formula. This is
+//!    what we ultimately verify against. State is `(a, b): (nat, nat)` and one
+//!    step is `a := (a + byte) % 65521; b := (b + a) % 65521`. Matches
+//!    `adler32_spec` in `proofs/Adler/Correctness.lean`.
+//!
+//! 2. **`compute_pure`** — a pure functional model of the *chunked vectorized*
+//!    algorithm in `crate::algo::compute`. Same outer/inner loop structure,
+//!    same `CHUNK_SIZE = 5552·4`, same deferred-mod reductions, same vector→
+//!    scalar combine, same scalar tail. The companion crate `crate::algo`
+//!    proves the imperative `compute` matches this (Theorem 1, in `algo.rs`).
+//!
+//! 3. **`compute_pure_eq_spec`** (Theorem 2) — `compute_pure == adler_spec`
+//!    for any `init` with both lanes < MOD. The algebraic content of
+//!    correctness; the meaty step is the vector→scalar identity
+//!    `flat_weighted_sum_eq_lanes`.
+//!
+//! ## Closed-spec wrappers for use in `compute`'s loop invariants
+//!
+//! At the bottom of this file: `outer_state_at`, `inner_state_at`,
+//! `trailing_state_at` — *closed* wrappers (SMT doesn't auto-unfold them)
+//! around the recursive `outer_loop` / `inner_loop` / `trailing_loop`
+//! functions, with zero/step/full unfold lemmas. These exist so that
+//! `algo::compute`'s loop invariants can name "the spec state after `k`
+//! loop iterations" without busting Verus' SMT resource budget on every
+//! invariant check.
+//!
+//! ## Lean cross-reference
+//!
+//! Every nontrivial lemma carries a `// (Lean: <name>.)` comment pointing to
+//! its analog in `proofs/Adler/Correctness.lean`. The Verus structure
+//! parallels the Lean one almost lemma-for-lemma; where my naming diverges
+//! (e.g. Verus `trailing_loop` = Lean `imp_loop`), the comment notes it.
 
 use vstd::prelude::*;
 use vstd::arithmetic::div_mod::{
@@ -83,6 +110,14 @@ pub proof fn adler_run_snoc(init: (nat, nat), bytes: Seq<nat>, byte: nat)
         //         = adler_step(adler_run(adler_step(init, bytes[0]), bytes.skip(1)), byte)
     }
 }
+
+// ============================================================================
+// Pure functional model of `compute` (chunked, vectorized).
+//
+// Each spec function below mirrors a piece of `algo::compute`'s body — same
+// names, same shapes, same arithmetic. `compute_pure` is the top-level model;
+// Theorem 1 (in algo.rs) proves the imperative `compute` matches it.
+// ============================================================================
 
 /// CHUNK_SIZE constant in spec form.
 pub open spec fn chunk_size() -> nat { 5552 * 4 }
@@ -742,6 +777,15 @@ pub proof fn lane_cons(c: Seq<nat>, rest: Seq<Seq<nat>>, i: int)
     assert(lane(rest, i).len() == rest.len());
 }
 
+// ============================================================================
+// The vector→scalar identity (heart of Theorem 2).
+//
+// For a sequence of 4-byte chunks: the weighted_sum of the flat bytes plus
+// 1·sum(lane 1) + 2·sum(lane 2) + 3·sum(lane 3) equals 4 times the sum of
+// per-lane weighted_sums. This is what makes the chunked computation
+// equivalent (mod MOD) to the byte-at-a-time computation.
+// ============================================================================
+
 /// The heart of theorem 2: for a sequence of 4-byte chunks,
 ///   weighted_sum(chunks.flatten) + 1·av(1) + 2·av(2) + 3·av(3)
 ///   == 4·(bv(0) + bv(1) + bv(2) + bv(3))
@@ -949,6 +993,15 @@ pub proof fn inner_loop_zero_init(chunks: Seq<Seq<nat>>, i: int)
     //                                        == weighted_sum(lane(chunks, i))
     assert(lane(chunks, i).len() * 0 == 0) by (nonlinear_arith);
 }
+
+// ============================================================================
+// Modular collapse of the combine step.
+//
+// `combine` in compute adds `4·bv[j] + (MOD − av[j])·j` per lane. Modulo MOD,
+// the (MOD − av[j])·j adjustments contribute exactly 6·MOD which vanishes —
+// so the net effect on b (mod MOD) is just the weighted-sum w. This is what
+// makes the chunked algorithm's b coincide with adler_spec's b mod MOD.
+// ============================================================================
 
 /// The combination step's effect on b, modulo MOD, equals (b + w) mod MOD,
 /// where w = ws(flatten) is the weighted-sum contribution.
@@ -1471,6 +1524,19 @@ pub proof fn inner_loop_mod_eq(
         assert(inner_loop((av_p, bv_p), xs) == inner_loop((av_p_new, bv_p_new), xs.skip(4)));
     }
 }
+
+// ============================================================================
+// Closed-spec wrappers for `algo::compute`'s loop invariants.
+//
+// `outer_loop`, `inner_loop`, and `trailing_loop` are recursive `open spec`
+// functions, so SMT will eagerly try to unfold them inside loop invariants.
+// That blows past Verus' rlimit fast (each invariant check would need to
+// unfold the full computation up to the current iteration). The wrappers
+// below are `closed` — SMT treats them opaquely — and each has explicit
+// zero/step/full unfold lemmas. `compute`'s loop invariants use these
+// wrappers, and per-iteration proof blocks call the step lemma to advance
+// the spec state.
+// ============================================================================
 
 /// Closed spec wrapper for `trailing_loop` applied to a prefix.
 pub closed spec fn trailing_state_at(
@@ -2427,6 +2493,14 @@ pub proof fn inner_loop_lane_eq(
     }
 }
 
+// ============================================================================
+// Theorem 2 — `compute_pure == adler_spec`.
+//
+// The short case (bytes.len() < CHUNK_SIZE) is a clean warm-up showing the
+// assembly without the outer-loop machinery; the full case adds outer-loop
+// collapse + remainder bridging.
+// ============================================================================
+
 /// Theorem 2 (short case): `compute_pure` agrees with `adler_spec` for inputs
 /// that fit in a single rem_chunk pass (no outer-loop iteration).
 /// (Lean: `compute_pure_eq_spec_short`.)
@@ -2907,23 +2981,15 @@ proof fn h_id_mod_helper_via_inner_main(
 }
 
 // ============================================================================
-// THEOREM 2 (compute_pure_eq_spec) IS NOW PROVED ABOVE.
+// End of `spec.rs`.
 //
-// Theorem 1 (compute_refines_compute_pure) remains: connecting the imperative
-// `compute` function in algo.rs to the pure `compute_pure` model. Requires
-// tracking compute_pure phase-by-phase through compute's loop invariants.
+// - Theorem 2 (`compute_pure_eq_spec`) is proved above.
+// - Theorem 1 (`compute` matches `compute_pure`) lives in `crate::algo` —
+//   it uses the closed-spec wrappers `outer_state_at`, `inner_state_at`,
+//   `trailing_state_at` defined above to thread spec state through
+//   `compute`'s loops.
+// - Composing both in `algo::compute`'s ensures gives the bottom-line
+//   `(final(self).a, final(self).b) == adler_spec((old.a, old.b), bytes@)`.
 // ============================================================================
-//
-// ## Theorem 1 (refinement) — STILL OPEN.
-//
-//   `(self.a, self.b) == compute_pure((old(self).a, old(self).b), bytes@)`
-//   when `old(self).wf()`.
-//
-// Strategy: introduce a ghost variable mirroring each phase of `compute_pure`
-// (post-outer-loop, post-remainder, post-vec_mod, post-combine, post-trailing),
-// and assert equality after each section of `compute`'s loop invariants.
-//
-// ## Theorem 2 (algebraic) — DONE.
-// See `compute_pure_eq_spec` above.
 
 } // verus!
