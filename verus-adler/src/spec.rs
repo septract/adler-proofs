@@ -1380,6 +1380,360 @@ pub proof fn inner_combine_from_zero(
     assert(b_post % m == r_b % m);
 }
 
+/// Flat inner_loop preserves length-4 vectors.
+pub proof fn inner_loop_len4(init: (Seq<nat>, Seq<nat>), chunk: Seq<nat>)
+    requires init.0.len() == 4, init.1.len() == 4,
+    ensures inner_loop(init, chunk).0.len() == 4, inner_loop(init, chunk).1.len() == 4,
+    decreases chunk.len(),
+{
+    if chunk.len() < 4 {
+    } else {
+        let step = inner_step(init, chunk.take(4));
+        assert(step.0.len() == 4);
+        assert(step.1.len() == 4);
+        inner_loop_len4(step, chunk.skip(4));
+    }
+}
+
+/// Flat `inner_loop` distributes over concat (when xs.len() % 4 == 0).
+pub proof fn inner_loop_append(
+    init: (Seq<nat>, Seq<nat>), xs: Seq<nat>, ys: Seq<nat>
+)
+    requires xs.len() % 4 == 0,
+    ensures
+        inner_loop(init, xs + ys) == inner_loop(inner_loop(init, xs), ys),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(xs + ys =~= ys);
+    } else {
+        assert(xs.len() >= 4) by (nonlinear_arith)
+            requires xs.len() > 0, xs.len() % 4 == 0,;
+        let app = xs + ys;
+        assert(app.len() == xs.len() + ys.len());
+        // app.take(4) == xs.take(4)
+        assert(app.take(4) =~= xs.take(4));
+        // app.skip(4) == xs.skip(4) + ys
+        assert(app.skip(4) =~= xs.skip(4) + ys);
+        // (xs.skip(4)).len() == xs.len() - 4, which is divisible by 4.
+        assert(xs.skip(4).len() % 4 == 0) by (nonlinear_arith)
+            requires xs.len() >= 4, xs.len() % 4 == 0,;
+        inner_loop_append(inner_step(init, xs.take(4)), xs.skip(4), ys);
+    }
+}
+
+/// Flat `inner_loop` is mod-MOD invariant under componentwise mod-equivalent
+/// start states (when xs.len() % 4 == 0).
+pub proof fn inner_loop_mod_eq(
+    av: Seq<nat>, av_p: Seq<nat>, bv: Seq<nat>, bv_p: Seq<nat>,
+    xs: Seq<nat>,
+)
+    requires
+        av.len() == 4, av_p.len() == 4, bv.len() == 4, bv_p.len() == 4,
+        forall|i: int| 0 <= i < 4 ==> av[i] % adler_mod() == av_p[i] % adler_mod(),
+        forall|i: int| 0 <= i < 4 ==> bv[i] % adler_mod() == bv_p[i] % adler_mod(),
+        xs.len() % 4 == 0,
+    ensures
+        ({
+            let (a1, b1) = inner_loop((av, bv), xs);
+            let (a2, b2) = inner_loop((av_p, bv_p), xs);
+            (forall|i: int| 0 <= i < 4 ==> a1[i] % adler_mod() == a2[i] % adler_mod())
+            && (forall|i: int| 0 <= i < 4 ==> b1[i] % adler_mod() == b2[i] % adler_mod())
+        }),
+    decreases xs.len(),
+{
+    let m = adler_mod();
+    if xs.len() < 4 {
+    } else {
+        let c = xs.take(4);
+        let (av_new, bv_new) = inner_step((av, bv), c);
+        let (av_p_new, bv_p_new) = inner_step((av_p, bv_p), c);
+        assert forall|i: int| 0 <= i < 4 implies
+            av_new[i] % m == av_p_new[i] % m by {
+            assert(av_new[i] == av[i] + c[i]);
+            assert(av_p_new[i] == av_p[i] + c[i]);
+            swap_one_term(c[i] as int, av[i] as int, m as int);
+            swap_one_term(c[i] as int, av_p[i] as int, m as int);
+        }
+        assert forall|i: int| 0 <= i < 4 implies
+            bv_new[i] % m == bv_p_new[i] % m by {
+            assert(bv_new[i] == bv[i] + av_new[i]);
+            assert(bv_p_new[i] == bv_p[i] + av_p_new[i]);
+            lemma_add_mod_noop(bv[i] as int, av_new[i] as int, m as int);
+            lemma_add_mod_noop(bv_p[i] as int, av_p_new[i] as int, m as int);
+        }
+        assert(xs.skip(4).len() % 4 == 0) by (nonlinear_arith)
+            requires xs.len() >= 4, xs.len() % 4 == 0,;
+        inner_loop_mod_eq(av_new, av_p_new, bv_new, bv_p_new, xs.skip(4));
+        // Connect: inner_loop((av, bv), xs) == inner_loop((av_new, bv_new), xs.skip(4))
+        assert(inner_loop((av, bv), xs) == inner_loop((av_new, bv_new), xs.skip(4)));
+        assert(inner_loop((av_p, bv_p), xs) == inner_loop((av_p_new, bv_p_new), xs.skip(4)));
+    }
+}
+
+/// `inner_loop_chunks` distributes over concat. (Lean analog: implicit from foldl_append.)
+pub proof fn inner_loop_chunks_append(
+    init: (Seq<nat>, Seq<nat>),
+    xs: Seq<Seq<nat>>, ys: Seq<Seq<nat>>,
+)
+    ensures
+        inner_loop_chunks(init, xs + ys)
+            == inner_loop_chunks(inner_loop_chunks(init, xs), ys),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(xs + ys =~= ys);
+    } else {
+        assert((xs + ys)[0] == xs[0]);
+        assert((xs + ys).skip(1) =~= xs.skip(1) + ys);
+        inner_loop_chunks_append(inner_step(init, xs[0]), xs.skip(1), ys);
+    }
+}
+
+/// `inner_loop_chunks` is mod-MOD invariant under componentwise mod-equivalent
+/// start states. (Lean: `inner_step_foldl_mod_eq`.)
+pub proof fn inner_step_foldl_mod_eq(
+    av: Seq<nat>, av_p: Seq<nat>, bv: Seq<nat>, bv_p: Seq<nat>,
+    chunks: Seq<Seq<nat>>,
+)
+    requires
+        av.len() == 4, av_p.len() == 4, bv.len() == 4, bv_p.len() == 4,
+        forall|i: int| 0 <= i < 4 ==> av[i] % adler_mod() == av_p[i] % adler_mod(),
+        forall|i: int| 0 <= i < 4 ==> bv[i] % adler_mod() == bv_p[i] % adler_mod(),
+    ensures
+        ({
+            let (a1, b1) = inner_loop_chunks((av, bv), chunks);
+            let (a2, b2) = inner_loop_chunks((av_p, bv_p), chunks);
+            (forall|i: int| 0 <= i < 4 ==> a1[i] % adler_mod() == a2[i] % adler_mod())
+            && (forall|i: int| 0 <= i < 4 ==> b1[i] % adler_mod() == b2[i] % adler_mod())
+        }),
+    decreases chunks.len(),
+{
+    let m = adler_mod();
+    if chunks.len() == 0 {
+    } else {
+        let c = chunks[0];
+        let (av_new, bv_new) = inner_step((av, bv), c);
+        let (av_p_new, bv_p_new) = inner_step((av_p, bv_p), c);
+        assert(av_new.len() == 4);
+        assert(av_p_new.len() == 4);
+        // av_new[i] = av[i] + c[i], av_p_new[i] = av_p[i] + c[i]
+        // (av[i] + c[i]) % MOD = (av_p[i] + c[i]) % MOD by the mod-eq on av.
+        assert forall|i: int| 0 <= i < 4 implies
+            av_new[i] % m == av_p_new[i] % m
+        by {
+            assert(av_new[i] == av[i] + c[i]);
+            assert(av_p_new[i] == av_p[i] + c[i]);
+            assert(av[i] % m == av_p[i] % m);
+            // Adding the same constant preserves mod-equivalence.
+            swap_one_term(c[i] as int, av[i] as int, m as int);
+            swap_one_term(c[i] as int, av_p[i] as int, m as int);
+            // (c[i] + av[i]) % m == (c[i] + av[i]%m) % m == (c[i] + av_p[i]%m) % m == (c[i] + av_p[i]) % m
+        }
+        // Similarly for bv_new
+        assert forall|i: int| 0 <= i < 4 implies
+            bv_new[i] % m == bv_p_new[i] % m
+        by {
+            assert(bv_new[i] == bv[i] + av_new[i]);
+            assert(bv_p_new[i] == bv_p[i] + av_p_new[i]);
+            assert(bv[i] % m == bv_p[i] % m);
+            assert(av_new[i] % m == av_p_new[i] % m);
+            // (bv[i] + av_new[i]) % m  vs (bv_p[i] + av_p_new[i]) % m  -- both ≡ via componentwise
+            lemma_add_mod_noop(bv[i] as int, av_new[i] as int, m as int);
+            lemma_add_mod_noop(bv_p[i] as int, av_p_new[i] as int, m as int);
+        }
+        inner_step_foldl_mod_eq(av_new, av_p_new, bv_new, bv_p_new, chunks.skip(1));
+        // Connect: inner_loop_chunks((av, bv), chunks)
+        //        == inner_loop_chunks(inner_step((av, bv), chunks[0]), chunks.skip(1))
+        //        == inner_loop_chunks((av_new, bv_new), chunks.skip(1))
+        assert(inner_loop_chunks((av, bv), chunks)
+                == inner_loop_chunks((av_new, bv_new), chunks.skip(1)));
+        assert(inner_loop_chunks((av_p, bv_p), chunks)
+                == inner_loop_chunks((av_p_new, bv_p_new), chunks.skip(1)));
+    }
+}
+
+/// `outer_loop` preserves length-4 vectors.
+pub proof fn outer_loop_len4(a: nat, state: (nat, Seq<nat>, Seq<nat>), chunks: Seq<Seq<nat>>)
+    requires state.1.len() == 4, state.2.len() == 4,
+    ensures
+        outer_loop(a, state, chunks).1.len() == 4,
+        outer_loop(a, state, chunks).2.len() == 4,
+    decreases chunks.len(),
+{
+    if chunks.len() == 0 {
+    } else {
+        let step = outer_step(a, state, chunks[0]);
+        inner_loop_len4((state.1, state.2), chunks[0]);
+        assert(step.1.len() == 4);
+        assert(step.2.len() == 4);
+        outer_loop_len4(a, step, chunks.skip(1));
+    }
+}
+
+/// **Outer-loop collapse.** The outer loop's intermediate mods don't change
+/// the cumulative result mod MOD. Equivalent (mod MOD) to running `inner_loop`
+/// from the same start state on the concatenated chunks. (Lean: `outer_loop_collapse`.)
+pub proof fn outer_loop_collapse(
+    a: nat, outer_chunks: Seq<Seq<nat>>,
+    b0: nat, av0: Seq<nat>, bv0: Seq<nat>
+)
+    requires
+        av0.len() == 4, bv0.len() == 4,
+        forall|c: Seq<nat>| outer_chunks.contains(c) ==> c.len() == chunk_size(),
+    ensures
+        ({
+            let state = outer_loop(a, (b0, av0, bv0), outer_chunks);
+            let flat = outer_chunks.flatten();
+            let inner_final = inner_loop((av0, bv0), flat);
+            state.0 % adler_mod()
+                == (b0 + outer_chunks.len() * chunk_size() * a) % adler_mod()
+            && (forall|i: int| 0 <= i < 4
+                ==> state.1[i] % adler_mod() == inner_final.0[i] % adler_mod())
+            && (forall|i: int| 0 <= i < 4
+                ==> state.2[i] % adler_mod() == inner_final.1[i] % adler_mod())
+        }),
+    decreases outer_chunks.len(),
+{
+    let m = adler_mod();
+    let cs = chunk_size();
+    if outer_chunks.len() == 0 {
+        let flat = outer_chunks.flatten();
+        assert(flat =~= Seq::<nat>::empty());
+        assert(outer_chunks.len() * cs * a == 0) by (nonlinear_arith)
+            requires outer_chunks.len() == 0,;
+    } else {
+        let c = outer_chunks[0];
+        assert(outer_chunks.contains(c));
+        assert(c.len() == cs);
+        assert(forall|c2: Seq<nat>| outer_chunks.skip(1).contains(c2)
+                ==> outer_chunks.contains(c2));
+        // After one outer iteration:
+        let inner_c = inner_loop((av0, bv0), c);
+        inner_loop_len4((av0, bv0), c);
+        assert(inner_c.0.len() == 4);
+        assert(inner_c.1.len() == 4);
+        let av_m = vec_mod(inner_c.0);
+        let bv_m = vec_mod(inner_c.1);
+        let b_p: nat = (b0 + cs * a) % m;
+        let step = outer_step(a, (b0, av0, bv0), c);
+        assert(step == (b_p, av_m, bv_m));
+        // Apply IH to outer_chunks.skip(1) starting from step.
+        outer_loop_collapse(a, outer_chunks.skip(1), b_p, av_m, bv_m);
+        // From IH:
+        let final_state = outer_loop(a, (b_p, av_m, bv_m), outer_chunks.skip(1));
+        let rest_flat = outer_chunks.skip(1).flatten();
+        let rest_inner = inner_loop((av_m, bv_m), rest_flat);
+        // outer_loop((b0,av0,bv0), c::rest) == outer_loop((b_p, av_m, bv_m), rest)
+        assert(outer_loop(a, (b0, av0, bv0), outer_chunks) == final_state);
+        // outer_chunks.flatten == c + rest_flat
+        assert(outer_chunks =~= seq![c] + outer_chunks.skip(1));
+        assert(outer_chunks.flatten() =~= c + rest_flat);
+        // c.len() % 4 == 0 (since c.len() == CHUNK_SIZE which is divisible by 4)
+        assert(cs == 5552 * 4);
+        assert(cs % 4 == 0) by (nonlinear_arith) requires cs == 5552 * 4,;
+        assert(c.len() % 4 == 0);
+        // inner_loop((av0, bv0), c + rest_flat)
+        //   == inner_loop(inner_loop((av0, bv0), c), rest_flat)  [by inner_loop_append]
+        //   == inner_loop(inner_c, rest_flat)
+        inner_loop_append((av0, bv0), c, rest_flat);
+        let flat = outer_chunks.flatten();
+        assert(inner_loop((av0, bv0), flat) == inner_loop(inner_c, rest_flat));
+        // We need to compare:
+        //   final_state.1[i] % m
+        // vs:
+        //   inner_loop((av0, bv0), flat).0[i] % m == inner_loop(inner_c, rest_flat).0[i] % m
+        //
+        // IH gives: final_state.1[i] % m == rest_inner.0[i] % m
+        // We need: rest_inner.0[i] % m == inner_loop(inner_c, rest_flat).0[i] % m
+        // rest_inner = inner_loop((av_m, bv_m), rest_flat). (av_m, bv_m) ≡ inner_c (mod MOD componentwise) by vec_mod definition.
+        // rest_flat.len() % 4 == 0 since outer_chunks.skip(1) all chunks have len cs (divisible by 4).
+        flatten_length_of_all_len4_cs(outer_chunks.skip(1));
+        assert(rest_flat.len() % 4 == 0) by (nonlinear_arith)
+            requires
+                rest_flat.len() == cs * outer_chunks.skip(1).len(),
+                cs == 5552 * 4,
+        ;
+        // vec_mod definitions:
+        assert(forall|i: int| 0 <= i < 4 ==> av_m[i] == inner_c.0[i] % m);
+        assert(forall|i: int| 0 <= i < 4 ==> bv_m[i] == inner_c.1[i] % m);
+        assert forall|i: int| 0 <= i < 4 implies
+            av_m[i] % m == inner_c.0[i] % m by {
+            assert(av_m[i] == inner_c.0[i] % m);
+            assert((inner_c.0[i] % m) % m == inner_c.0[i] % m) by (nonlinear_arith)
+                requires m > 0,;
+        }
+        assert forall|i: int| 0 <= i < 4 implies
+            bv_m[i] % m == inner_c.1[i] % m by {
+            assert(bv_m[i] == inner_c.1[i] % m);
+            assert((inner_c.1[i] % m) % m == inner_c.1[i] % m) by (nonlinear_arith)
+                requires m > 0,;
+        }
+        // av_m.len() == 4, bv_m.len() == 4
+        assert(av_m.len() == 4);
+        assert(bv_m.len() == 4);
+        inner_loop_mod_eq(av_m, inner_c.0, bv_m, inner_c.1, rest_flat);
+        // After: rest_inner.0[i] % m == inner_loop(inner_c, rest_flat).0[i] % m
+        assert(forall|i: int|
+            0 <= i < 4 ==>
+                rest_inner.0[i] % m == inner_loop(inner_c, rest_flat).0[i] % m);
+        assert(forall|i: int|
+            0 <= i < 4 ==>
+                rest_inner.1[i] % m == inner_loop(inner_c, rest_flat).1[i] % m);
+        // b-component:
+        // final_state.0 % m == (b_p + outer_chunks.skip(1).len() * cs * a) % m  (from IH)
+        //                  == ((b0 + cs*a) % m + outer_chunks.skip(1).len() * cs * a) % m
+        //                  == (b0 + cs*a + outer_chunks.skip(1).len() * cs * a) % m  (by mod-add cancellation)
+        //                  == (b0 + (1 + outer_chunks.skip(1).len()) * cs * a) % m
+        //                  == (b0 + outer_chunks.len() * cs * a) % m
+        assert(outer_chunks.len() == 1 + outer_chunks.skip(1).len());
+        // The b-equality:
+        let n: nat = outer_chunks.len();
+        let n_rest: nat = outer_chunks.skip(1).len();
+        assert(final_state.0 % m == (b_p + n_rest * cs * a) % m);
+        // (b_p + n_rest * cs * a) % m == ((b0 + cs*a) % m + n_rest*cs*a) % m == (b0 + cs*a + n_rest*cs*a) % m
+        //                              == (b0 + (1+n_rest)*cs*a) % m == (b0 + n*cs*a) % m
+        lemma_mod_add_eq_helper(b0 + cs * a, n_rest * cs * a, m);
+        // (((b0 + cs*a) % m) + n_rest*cs*a) % m == ((b0 + cs*a) + n_rest*cs*a) % m
+        // ⇒ (b_p + n_rest*cs*a) % m == (b0 + cs*a + n_rest*cs*a) % m
+        assert((b_p + n_rest * cs * a) % m == (b0 + cs * a + n_rest * cs * a) % m);
+        // Algebra: b0 + cs*a + n_rest*cs*a = b0 + (1 + n_rest) * cs * a = b0 + n*cs*a
+        assert(cs * a + n_rest * cs * a == (1 + n_rest) * cs * a) by (nonlinear_arith);
+        assert((1 + n_rest) == n);
+        assert(b0 + cs * a + n_rest * cs * a == b0 + n * cs * a);
+    }
+}
+
+/// flatten_length specialized to chunks of length chunk_size().
+proof fn flatten_length_of_all_len4_cs(chunks: Seq<Seq<nat>>)
+    requires forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == chunk_size(),
+    ensures chunks.flatten().len() == chunk_size() * chunks.len(),
+    decreases chunks.len(),
+{
+    let cs = chunk_size();
+    if chunks.len() == 0 {
+        assert(chunks.flatten() =~= Seq::<nat>::empty());
+    } else {
+        assert(chunks.contains(chunks[0]));
+        assert(chunks[0].len() == cs);
+        assert(forall|c: Seq<nat>| chunks.skip(1).contains(c) ==> chunks.contains(c));
+        flatten_length_of_all_len4_cs(chunks.skip(1));
+        let first = chunks[0];
+        let rest = chunks.skip(1);
+        assert(rest =~= chunks.drop_first());
+        assert(chunks.flatten() =~= first + rest.flatten());
+        assert(rest.flatten().len() == cs * rest.len());
+        assert(chunks.flatten().len() == cs + cs * rest.len()) by (nonlinear_arith)
+            requires
+                chunks.flatten().len() == first.len() + rest.flatten().len(),
+                first.len() == cs,
+                rest.flatten().len() == cs * rest.len(),
+        ;
+        assert(cs + cs * rest.len() == cs * (1 + rest.len())) by (nonlinear_arith);
+        assert(chunks.len() == 1 + rest.len());
+    }
+}
+
 /// outer_loop on empty chunks returns the initial state.
 pub proof fn outer_loop_empty(a: nat, state: (nat, Seq<nat>, Seq<nat>))
     ensures outer_loop(a, state, Seq::<Seq<nat>>::empty()) == state,
