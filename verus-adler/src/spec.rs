@@ -9,6 +9,7 @@
 //! starting from `(self.a, self.b)`.
 
 use vstd::prelude::*;
+use vstd::arithmetic::div_mod::{lemma_mod_bound, lemma_add_mod_noop, lemma_mod_adds};
 
 verus! {
 
@@ -892,6 +893,264 @@ pub proof fn flat_weighted_sum_eq_lanes(chunks: Seq<Seq<nat>>)
         assert(rhs == 4 * (n + 1) * sum_c + ih_rhs);
         // lhs == rhs since ih_lhs == ih_rhs.
         assert(lhs == rhs);
+    }
+}
+
+/// Closed form for inner_loop_chunks starting from zero vectors.
+/// (Lean: `inner_loop_zero_init`.)
+pub proof fn inner_loop_zero_init(chunks: Seq<Seq<nat>>, i: int)
+    requires
+        0 <= i < 4,
+        forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures
+        ({ let av0 = Seq::new(4, |k: int| 0nat);
+           let bv0 = Seq::new(4, |k: int| 0nat);
+           let (av, bv) = inner_loop_chunks((av0, bv0), chunks);
+           av[i] == seq_sum(lane(chunks, i))
+           && bv[i] == weighted_sum(lane(chunks, i)) }),
+{
+    let av0 = Seq::new(4, |k: int| 0nat);
+    let bv0 = Seq::new(4, |k: int| 0nat);
+    assert(av0.len() == 4);
+    assert(bv0.len() == 4);
+    assert(av0[i] == 0);
+    assert(bv0[i] == 0);
+    inner_loop_lane_eq(av0, bv0, chunks, i);
+    // Now: (av[i], bv[i]) == trailing_loop((0, 0), lane(chunks, i))
+    let init: (nat, nat) = (0nat, 0nat);
+    trailing_loop_fst(init, lane(chunks, i));
+    trailing_loop_snd(init, lane(chunks, i));
+    // trailing_loop(init, lane(chunks, i)).0 == 0 + seq_sum(lane(chunks, i))
+    // trailing_loop(init, lane(chunks, i)).1 == 0 + lane(chunks, i).len() * 0 + weighted_sum(lane(chunks, i))
+    //                                        == weighted_sum(lane(chunks, i))
+    assert(lane(chunks, i).len() * 0 == 0) by (nonlinear_arith);
+}
+
+/// The combination step's effect on b, modulo MOD, equals (b + w) mod MOD,
+/// where w = ws(flatten) is the weighted-sum contribution.
+/// (Lean: `adjustment_collapses_mod`.)
+pub proof fn adjustment_collapses_mod(
+    b: nat, av1: nat, av2: nat, av3: nat, sum_bv: nat, w: nat
+)
+    requires
+        av1 <= adler_mod(),
+        av2 <= adler_mod(),
+        av3 <= adler_mod(),
+        4 * sum_bv == w + 1 * av1 + 2 * av2 + 3 * av3,
+    ensures
+        (b + (4 * sum_bv
+            + ((adler_mod() - av1) as nat
+                + ((adler_mod() - av2) * 2) as nat
+                + ((adler_mod() - av3) * 3) as nat))) % adler_mod()
+            == (b + w) % adler_mod(),
+{
+    let m = adler_mod() as int;
+    // The Nat subtractions are exact since av_i ≤ MOD.
+    // (MOD - av_i) + i * av_i = i * MOD for i = 1, 2, 3:
+    //   (MOD - av1) + av1 == MOD
+    //   (MOD - av2) * 2 + 2 * av2 == 2 * MOD
+    //   (MOD - av3) * 3 + 3 * av3 == 3 * MOD
+    // Sum: ((MOD - av1) + (MOD - av2)*2 + (MOD - av3)*3) + (av1 + 2*av2 + 3*av3) == 6*MOD
+    // Therefore LHS:
+    //   b + (4 * sum_bv + S) where S = sum of MOD-substitutions
+    //   By h_id: 4 * sum_bv = w + (av1 + 2*av2 + 3*av3)
+    //   So 4 * sum_bv + S = w + (av1 + 2*av2 + 3*av3) + S = w + 6*MOD
+    //   (b + w + 6*MOD) % MOD == (b + w) % MOD ✓
+    let s1 = (adler_mod() - av1) as nat;
+    let s2 = ((adler_mod() - av2) * 2) as nat;
+    let s3 = ((adler_mod() - av3) * 3) as nat;
+    // Since av_i ≤ MOD, the (MOD − av_i) value is a non-negative int, and *k stays
+    // non-negative, so the `as nat` cast doesn't clamp. Verify positivity first,
+    // then the cast equality.
+    assert(s1 as int == (adler_mod() as int) - (av1 as int));
+    assert(((adler_mod() as int) - (av2 as int)) * 2 >= 0) by (nonlinear_arith)
+        requires av2 <= adler_mod(),;
+    assert((s2 as int) == ((adler_mod() as int) - (av2 as int)) * 2);
+    assert(((adler_mod() as int) - (av3 as int)) * 3 >= 0) by (nonlinear_arith)
+        requires av3 <= adler_mod(),;
+    assert((s3 as int) == ((adler_mod() as int) - (av3 as int)) * 3);
+    // s1 + av1 == MOD
+    assert(s1 + av1 == adler_mod());
+    // s2 + 2*av2 == 2*MOD
+    assert(s2 + 2 * av2 == 2 * adler_mod()) by (nonlinear_arith)
+        requires
+            (s2 as int) == ((adler_mod() as int) - (av2 as int)) * 2,
+            av2 <= adler_mod(),
+    ;
+    // s3 + 3*av3 == 3*MOD
+    assert(s3 + 3 * av3 == 3 * adler_mod()) by (nonlinear_arith)
+        requires
+            (s3 as int) == ((adler_mod() as int) - (av3 as int)) * 3,
+            av3 <= adler_mod(),
+    ;
+    // S + (av1 + 2*av2 + 3*av3) = 6*MOD
+    assert(s1 + s2 + s3 + (av1 + 2 * av2 + 3 * av3) == 6 * adler_mod()) by (nonlinear_arith)
+        requires
+            s1 + av1 == adler_mod(),
+            s2 + 2 * av2 == 2 * adler_mod(),
+            s3 + 3 * av3 == 3 * adler_mod(),
+    ;
+    // From h_id: 4 * sum_bv = w + (av1 + 2*av2 + 3*av3)
+    //         ⇒ 4 * sum_bv - (av1 + 2*av2 + 3*av3) == w  (since RHS as integer; w is nat ⇒ both nonneg)
+    // So 4 * sum_bv + (s1 + s2 + s3) = (w + (av1+2*av2+3*av3)) + (s1+s2+s3)
+    //                                = w + (s1+s2+s3 + av1+2*av2+3*av3)
+    //                                = w + 6*MOD
+    assert(4 * sum_bv + (s1 + s2 + s3) == w + 6 * adler_mod());
+    // Final: (b + w + 6*MOD) % MOD == (b + w) % MOD.
+    let lhs = b + (4 * sum_bv + (s1 + s2 + s3));
+    let target = (b + w) % adler_mod();
+    assert(lhs == b + w + 6 * adler_mod());
+    assert((b + w + 6 * adler_mod()) % adler_mod() == (b + w) % adler_mod())
+        by (nonlinear_arith);
+}
+
+/// `combine`'s effect on b modulo MOD, assuming the (modular) vector identity.
+/// (Lean: `combine_b_correct`.)
+pub proof fn combine_b_correct(
+    a: nat, b: nat, w: nat, av: Seq<nat>, bv: Seq<nat>
+)
+    requires
+        av.len() == 4, bv.len() == 4,
+        forall|i: int| 0 <= i < 4 ==> av[i] < adler_mod(),
+        (4 * (bv[0] + bv[1] + bv[2] + bv[3])) % adler_mod()
+            == (w + 1 * av[1] + 2 * av[2] + 3 * av[3]) % adler_mod(),
+    ensures
+        combine(a, b, av, bv).1 % adler_mod() == (b + w) % adler_mod(),
+{
+    let m = adler_mod();
+    let s1: nat = (adler_mod() - av[1]) as nat;
+    let s2: nat = ((adler_mod() - av[2]) * 2) as nat;
+    let s3: nat = ((adler_mod() - av[3]) * 3) as nat;
+    let sum_bv: nat = bv[0] + bv[1] + bv[2] + bv[3];
+    let result: nat = combine(a, b, av, bv).1;
+    // result = b + 4 * sum_bv + (s1 + s2 + s3)  (unfold combine + algebra)
+    assert(result == b + 4 * sum_bv + (s1 + s2 + s3)) by (nonlinear_arith)
+        requires
+            result == b + (bv[0] * 4)
+                       + (bv[1] * 4 + s1)
+                       + (bv[2] * 4 + s2)
+                       + (bv[3] * 4 + s3),
+            sum_bv == bv[0] + bv[1] + bv[2] + bv[3],
+    ;
+    // Algebra: s1 + 2*av[2] etc. Since av[i] < MOD ≤ m, the as-nat casts are identity.
+    assert(((m as int) - (av[2] as int)) * 2 >= 0) by (nonlinear_arith)
+        requires av[2] < m,;
+    assert((s2 as int) == ((m as int) - (av[2] as int)) * 2);
+    assert(((m as int) - (av[3] as int)) * 3 >= 0) by (nonlinear_arith)
+        requires av[3] < m,;
+    assert((s3 as int) == ((m as int) - (av[3] as int)) * 3);
+    assert(s1 + av[1] == m);
+    assert(s2 + 2 * av[2] == 2 * m) by (nonlinear_arith)
+        requires (s2 as int) == ((m as int) - (av[2] as int)) * 2, av[2] < m,;
+    assert(s3 + 3 * av[3] == 3 * m) by (nonlinear_arith)
+        requires (s3 as int) == ((m as int) - (av[3] as int)) * 3, av[3] < m,;
+    let extra: nat = av[1] + 2 * av[2] + 3 * av[3];
+    assert(s1 + s2 + s3 + extra == 6 * m) by (nonlinear_arith)
+        requires
+            s1 + av[1] == m,
+            s2 + 2 * av[2] == 2 * m,
+            s3 + 3 * av[3] == 3 * m,
+            extra == av[1] + 2 * av[2] + 3 * av[3],
+    ;
+    // result + extra = b + 4*sum_bv + (s1+s2+s3) + extra = b + 4*sum_bv + 6*m
+    assert(result + extra == b + 4 * sum_bv + 6 * m);
+    // h_id_mod with `1 * av[1] == av[1]`:
+    assert(1 * av[1] == av[1]);
+    assert((4 * sum_bv) % m == (w + extra) % m);
+    // The mod cancellation step. Both sides equal each other in int.
+    // result + extra = b + 4*sum_bv + 6*m  (mod m, = b + 4*sum_bv)
+    // We want: result % m == (b + w) % m.
+    // Equivalently:  result ≡ b + w (mod m)
+    //             ⇔ result + extra ≡ b + w + extra (mod m)        [add same to both sides]
+    //             ⇔ b + 4*sum_bv + 6*m ≡ b + w + extra (mod m)
+    //             ⇔ 4*sum_bv ≡ w + extra (mod m)                  [6m drops, b cancels]
+    // The last line is exactly h_id_mod.
+    //
+    // Verus' modular reasoning: use vstd's div_mod lemmas.
+    use vstd::arithmetic::div_mod::*;
+    // Step 1: result % m == (b + 4*sum_bv) % m  (since result = (b+4*sum_bv) + (s1+s2+s3), and (s1+s2+s3)+extra = 6m).
+    // We can compute result mod m by repeatedly using add_mod_noop.
+    //
+    // Actually let's go direct: result ≡ b + 4*sum_bv - extra (mod m). But there's no Nat subtraction.
+    // Using int arithmetic:
+    let r_i: int = result as int;
+    let bv_i: int = b as int + 4 * (sum_bv as int);
+    let bw_i: int = b as int + w as int;
+    let e_i: int = extra as int;
+    assert(r_i + e_i == bv_i + 6 * m);
+    // (r_i + e_i) % m == bv_i % m
+    assert((r_i + e_i) % (m as int) == bv_i % (m as int)) by (nonlinear_arith)
+        requires r_i + e_i == bv_i + 6 * m, m > 0,;
+    // bv_i % m == (b + w + extra) % m via h_id_mod
+    // bv_i = b + 4*sum_bv. We want bv_i % m == (b + w + extra) % m.
+    // Equivalent: 4*sum_bv % m == (w + extra) % m  (cancel b mod m on both sides).
+    // h_id_mod is exactly this (when extra is unpacked).
+    assert(bv_i % (m as int) == ((b + w + extra) as int) % (m as int)) by {
+        // (b + 4*sum_bv) % m and (b + w + extra) % m differ only in 4*sum_bv vs w+extra,
+        // and 4*sum_bv ≡ w + extra (mod m).
+        let s = 4 * (sum_bv as int);
+        let t = (w + extra) as int;
+        assert(s % (m as int) == t % (m as int));
+        lemma_add_mod_noop(b as int, s, m as int);
+        lemma_add_mod_noop(b as int, t, m as int);
+    }
+    // Putting it together:
+    assert((r_i + e_i) % (m as int) == ((b + w + extra) as int) % (m as int));
+    // Now divide off the +e on both sides.
+    // (r_i + e_i) % m == (((r_i % m) + (e_i % m)) % m
+    // (b+w+e) % m == (((b+w) % m) + (e % m)) % m
+    // So ((r_i % m) + (e_i % m)) % m == (((b+w) % m) + (e_i % m)) % m
+    // ⇒ r_i % m == (b+w) % m  (cancel via lemma_add_mod_noop)
+    // Use lemma_mod_add_eq from vstd.
+    assert(r_i % (m as int) == ((b + w) as int) % (m as int)) by {
+        // Cancel via modular addition: if (x + e) ≡ (y + e) (mod m), then x ≡ y (mod m).
+        let xm = r_i % (m as int);
+        let ym = ((b + w) as int) % (m as int);
+        let em = e_i % (m as int);
+        // Use lemma_add_mod_noop to break (a + e) % m into ((a%m) + (e%m)) % m.
+        lemma_add_mod_noop(r_i, e_i, m as int);
+        lemma_add_mod_noop((b + w) as int, e_i, m as int);
+        assert((xm + em) % (m as int) == (ym + em) % (m as int));
+        // x ≡ y (mod m) cancellation via case split.
+        lemma_mod_bound(e_i, m as int);
+        lemma_mod_bound(r_i, m as int);
+        lemma_mod_bound((b + w) as int, m as int);
+        cancel_add_mod_int(xm, ym, em, m as int);
+    }
+    assert(result as int == r_i);
+    assert(((b + w) as int) % (m as int) == ((b + w) % m) as int);
+    assert((result as int) % (m as int) == (result % m) as int);
+}
+
+/// (x + e) ≡ (y + e) (mod m), x,y,e ∈ [0, m) ⇒ x == y.
+proof fn cancel_add_mod_int(x: int, y: int, e: int, m: int)
+    requires
+        m > 0,
+        0 <= x < m, 0 <= y < m, 0 <= e < m,
+        (x + e) % m == (y + e) % m,
+    ensures x == y,
+{
+    // x + e < 2m and y + e < 2m, both ≥ 0.
+    if x + e < m {
+        assert((x + e) % m == x + e) by (nonlinear_arith) requires 0 <= x + e < m,;
+        if y + e < m {
+            assert((y + e) % m == y + e) by (nonlinear_arith) requires 0 <= y + e < m,;
+        } else {
+            assert((y + e) % m == y + e - m) by (nonlinear_arith)
+                requires m <= y + e < 2 * m,;
+            // x + e = y + e - m ⇒ x = y - m. But y < m and x ≥ 0, so x = y - m would need y ≥ m. Contradiction.
+            assert(false);
+        }
+    } else {
+        assert((x + e) % m == x + e - m) by (nonlinear_arith)
+            requires m <= x + e < 2 * m,;
+        if y + e < m {
+            assert((y + e) % m == y + e) by (nonlinear_arith) requires 0 <= y + e < m,;
+            assert(false);
+        } else {
+            assert((y + e) % m == y + e - m) by (nonlinear_arith)
+                requires m <= y + e < 2 * m,;
+        }
     }
 }
 
