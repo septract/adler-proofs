@@ -1,0 +1,498 @@
+//! Line-for-line port of `deps/adler/src/algo.rs`. Each change from the
+//! original is marked with a `// DEVIATION:` comment.
+//!
+//! The original file is preserved untouched in `deps/adler/src/algo.rs` —
+//! diff against it to see precisely what changed.
+
+// DEVIATION: original had `use std::ops::{AddAssign, MulAssign, RemAssign};`
+// plus trait impls of those for `U32X4`, used via `+=`, `%=`, `*=` in `compute`.
+// Verus refuses overloaded op-assignment ("does not yet support overloaded
+// op-assignment operator"), so we convert the trait impls to *inherent*
+// methods named `add_assign`, `rem_assign`, `mul_assign` and call them by
+// method syntax at the use sites. Semantics are identical.
+
+use crate::Adler32;
+use crate::spec::{adler_mod, adler_run, adler_spec, adler_step, adler_run_snoc, compute_pure};
+
+use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
+
+verus! {
+
+impl Adler32 {
+    pub(crate) fn compute(&mut self, bytes: &[u8])
+        requires old(self).wf(),
+        ensures
+            final(self).wf(),
+            // TODO Milestone 3-4: full refinement to `compute_pure`. Currently
+            // we only assert well-formedness is preserved (a, b < MOD post-call).
+            // The spec correspondence is:
+            //   (final(self).a as nat, final(self).b as nat)
+            //       == compute_pure((old(self).a as nat, old(self).b as nat), bytes@),
+            // which requires tracking compute_pure-state through every loop.
+    {
+        // The basic algorithm is, for every byte:
+        //   a = (a + byte) % MOD
+        //   b = (b + a) % MOD
+        // where MOD = 65521.
+        //
+        // For efficiency, we can defer the `% MOD` operations as long as neither a nor b overflows:
+        // - Between calls to `write`, we ensure that a and b are always in range 0..MOD.
+        // - We use 32-bit arithmetic in this function.
+        // - Therefore, a and b must not increase by more than 2^32-MOD without performing a `% MOD`
+        //   operation.
+        //
+        // According to Wikipedia, b is calculated as follows for non-incremental checksumming:
+        //   b = n×D1 + (n−1)×D2 + (n−2)×D3 + ... + Dn + n*1 (mod 65521)
+        // Where n is the number of bytes and Di is the i-th Byte. We need to change this to account
+        // for the previous values of a and b, as well as treat every input Byte as being 255:
+        //   b_inc = n×255 + (n-1)×255 + ... + 255 + n*65520
+        // Or in other words:
+        //   b_inc = n*65520 + n(n+1)/2*255
+        // The max chunk size is thus the largest value of n so that b_inc <= 2^32-65521.
+        //   2^32-65521 = n*65520 + n(n+1)/2*255
+        // Plugging this into an equation solver since I can't math gives n = 5552.18..., so 5552.
+        //
+        // On top of the optimization outlined above, the algorithm can also be parallelized with a
+        // bit more work:
+        //
+        // Note that b is a linear combination of a vector of input bytes (D1, ..., Dn).
+        //
+        // If we fix some value k<N and rewrite indices 1, ..., N as
+        //
+        //   1_1, 1_2, ..., 1_k, 2_1, ..., 2_k, ..., (N/k)_k,
+        //
+        // then we can express a and b in terms of sums of smaller sequences kb and ka:
+        //
+        //   ka(j) := D1_j + D2_j + ... + D(N/k)_j where j <= k
+        //   kb(j) := (N/k)*D1_j + (N/k-1)*D2_j + ... + D(N/k)_j where j <= k
+        //
+        //  a = ka(1) + ka(2) + ... + ka(k) + 1
+        //  b = k*(kb(1) + kb(2) + ... + kb(k)) - 1*ka(2) - ...  - (k-1)*ka(k) + N
+        //
+        // We use this insight to unroll the main loop and process k=4 bytes at a time.
+        // The resulting code is highly amenable to SIMD acceleration, although the immediate speedups
+        // stem from increased pipeline parallelism rather than auto-vectorization.
+        //
+        // This technique is described in-depth (here:)[https://software.intel.com/content/www/us/\
+        // en/develop/articles/fast-computation-of-fletcher-checksums.html]
+
+        const MOD: u32 = 65521;
+        const CHUNK_SIZE: usize = 5552 * 4;
+
+        let mut a = u32::from(self.a);
+        let mut b = u32::from(self.b);
+        let mut a_vec = U32X4([0; 4]);
+        let mut b_vec = a_vec;
+
+        // DEVIATION: the original uses
+        //     let (bytes, remainder) = bytes.split_at(bytes.len() - bytes.len() % 4);
+        //     let (chunked_bytes, remainder_chunk) = bytes.split_at(chunk_end);
+        //     for chunk in chunked_bytes.chunks_exact(CHUNK_SIZE) { ... }
+        //     for byte_vec in chunk.chunks_exact(4) { ... }
+        // Verus doesn't yet support `slice::chunks_exact` (the iterator type is
+        // not in vstd's specified surface). To match the algorithm exactly we
+        // compute the same bounds explicitly and index into the original slice.
+        // The control-flow shape (outer chunk loop, inner 4-byte loop, post-
+        // chunk modular reduction, trailing remainder chunk, scalar tail) is
+        // preserved 1:1.
+        let n_aligned = bytes.len() - bytes.len() % 4;          // = original `bytes` after split
+        let chunk_end = n_aligned - n_aligned % CHUNK_SIZE;     // # bytes in full chunks
+        let n_chunks = chunk_end / CHUNK_SIZE;
+        let n_inner_per_chunk: usize = CHUNK_SIZE / 4;          // = 5552
+
+        // SPEC (proof addition): the identities below hold by the way the
+        // *_end variables are constructed; we surface them so the loops can
+        // use them as invariants.
+        proof {
+            assert(n_aligned <= bytes.len());
+            assert(chunk_end <= n_aligned);
+            assert(n_aligned % 4 == 0);
+            assert(chunk_end % CHUNK_SIZE == 0) by (nonlinear_arith)
+                requires chunk_end == n_aligned - n_aligned % CHUNK_SIZE, CHUNK_SIZE > 0;
+            assert(n_chunks * CHUNK_SIZE == chunk_end) by (nonlinear_arith)
+                requires
+                    n_chunks == chunk_end / CHUNK_SIZE,
+                    chunk_end % CHUNK_SIZE == 0,
+                    CHUNK_SIZE > 0;
+            // CHUNK_SIZE and n_inner_per_chunk are concrete after const folding.
+            assert(CHUNK_SIZE == 22208usize);
+            assert(n_inner_per_chunk == 5552usize);
+            assert(CHUNK_SIZE == n_inner_per_chunk * 4) by (nonlinear_arith)
+                requires CHUNK_SIZE == 22208, n_inner_per_chunk == 5552;
+        }
+
+        // iterate over CHUNK_SIZE bytes at a time
+        for ci in 0..n_chunks
+            invariant
+                CHUNK_SIZE == 22208usize,
+                CHUNK_SIZE == 5552 * 4,
+                n_inner_per_chunk == 5552usize,
+                CHUNK_SIZE == n_inner_per_chunk * 4,
+                n_chunks * CHUNK_SIZE == chunk_end,
+                chunk_end <= n_aligned,
+                n_aligned <= bytes.len(),
+                a <= 65535u32,                     // u16 view from self.a, unchanged here
+                b <= 65535u32,                     // u16 view initially; < MOD after `b %= MOD`
+                forall|j: int| 0 <= j < 4 ==> #[trigger] a_vec.0[j] < MOD,
+                forall|j: int| 0 <= j < 4 ==> #[trigger] b_vec.0[j] < MOD,
+        {
+            // SPEC: ci * CHUNK_SIZE < n_chunks * CHUNK_SIZE = chunk_end ≤ bytes.len().
+            // Verus needs nonlinear arith to chain `ci < n_chunks` to `ci * K < n_chunks * K`.
+            assert(ci * CHUNK_SIZE <= chunk_end) by (nonlinear_arith)
+                requires
+                    ci < n_chunks,
+                    n_chunks * CHUNK_SIZE == chunk_end,
+            ;
+            let chunk_base = ci * CHUNK_SIZE;
+            assert((n_chunks - ci) * CHUNK_SIZE == n_chunks * CHUNK_SIZE - ci * CHUNK_SIZE) by (nonlinear_arith);
+            assert(chunk_base + CHUNK_SIZE <= chunk_end);
+            for bj in 0..n_inner_per_chunk
+                invariant
+                    n_inner_per_chunk == 5552usize,
+                    CHUNK_SIZE == n_inner_per_chunk * 4,
+                    chunk_base + n_inner_per_chunk * 4 <= bytes.len(),
+                    a <= 65535u32,
+                    forall|j: int| 0 <= j < 4 ==>
+                        #[trigger] a_vec.0[j] < MOD + bj * 255,
+                    forall|j: int| 0 <= j < 4 ==>
+                        #[trigger] b_vec.0[j]
+                            < MOD + bj * (MOD as int) + 255 * bj * (bj + 1) / 2,
+            {
+                // Offset arithmetic: bj*4 + 4 ≤ n_inner_per_chunk*4 = CHUNK_SIZE.
+                assert(bj * 4 + 4 <= n_inner_per_chunk * 4) by (nonlinear_arith)
+                    requires
+                        bj < n_inner_per_chunk,
+                ;
+                let off = chunk_base + bj * 4;
+                let val = U32X4::from_bytes(bytes[off], bytes[off + 1],
+                                            bytes[off + 2], bytes[off + 3]);
+                // Pre-call bound: a_vec[j] + val[j] < MOD + bj*255 + 256 ≤ MOD + 5552*255 + 256.
+                // Multiply `bj < 5552` by 255 via nonlinear_arith, then linear seq does the rest.
+                assert(bj * 255 < 5552 * 255) by (nonlinear_arith)
+                    requires bj < 5552,;
+                assert forall|j: int| 0 <= j < 4 implies
+                    #[trigger] (a_vec.0[j] as int) + (val.0[j] as int) < 0x1_0000_0000
+                by {
+                    // a_vec.0[j] < MOD + bj * 255 (from inner loop invariant)
+                    // val.0[j] < 256 (from U32X4::from_bytes ensures)
+                    // bj * 255 < 5552 * 255 = 1,415,760
+                    // ⇒ sum < MOD + 1,415,760 + 256 = 1,481,537 < 2^32
+                }
+                a_vec.add_assign(val);        // DEVIATION: was `a_vec += val;`
+                // Pre-call bound for b_vec.add_assign(a_vec): tight bound.
+                //   b_vec[j] + a_vec[j]_new
+                // < (MOD + bj*MOD + 255*bj*(bj+1)/2) + (MOD + (bj+1)*255)
+                // = MOD*(bj+2) + 255*(bj+1)*(bj+2)/2
+                // ≤ MOD*5553 + 255*5552*5553/2 = 4,294,733,753 < 2^32.
+                assert(bj * (MOD as int) <= 5551 * (MOD as int)) by (nonlinear_arith)
+                    requires bj <= 5551,;
+                assert(255 * bj * (bj + 1) / 2 <= 255 * 5551 * 5552 / 2) by (nonlinear_arith)
+                    requires bj <= 5551,;
+                assert((bj + 1) * 255 <= 5552 * 255) by (nonlinear_arith)
+                    requires bj <= 5551,;
+                assert forall|j: int| 0 <= j < 4 implies
+                    #[trigger] (b_vec.0[j] as int) + (a_vec.0[j] as int) < 0x1_0000_0000
+                by {
+                    // b_vec.0[j] < MOD + bj*MOD + 255*bj*(bj+1)/2 (inner inv)
+                    // a_vec.0[j] < MOD + (bj+1)*255              (post-add_assign)
+                    // Sum < 2*MOD + bj*MOD + 255*bj*(bj+1)/2 + (bj+1)*255
+                    //     ≤ 2*MOD + 5551*MOD + 255*5551*5552/2 + 5552*255
+                    //     = 2*65521 + 363,745,071 + 3,929,442,120 + 1,415,760
+                    //     = 4,294,733,793 -- but the tight bound is 4,294,733,753;
+                    //     we have a tiny bit of slack from "<".
+                }
+                b_vec.add_assign(a_vec);      // DEVIATION: was `b_vec += a_vec;`
+                // Inductive step: post-iter b_vec[j] < MOD + (bj+1)*MOD + 255*(bj+1)*(bj+2)/2.
+                assert((bj + 1) * (MOD as int) == bj * (MOD as int) + (MOD as int))
+                    by (nonlinear_arith);
+                assert(255 * (bj + 1) * (bj + 2) / 2
+                       == 255 * bj * (bj + 1) / 2 + 255 * (bj + 1))
+                    by (nonlinear_arith);
+                assert forall|j: int| 0 <= j < 4 implies
+                    #[trigger] b_vec.0[j] < (MOD as int)
+                        + (bj + 1) * (MOD as int)
+                        + 255 * (bj + 1) * (bj + 2) / 2
+                by {
+                    // Algebra above tells us: target == old bound + (MOD + (bj+1)*255)
+                    // And post-call b_vec.0[j] < (old b_vec bound) + (new a_vec[j] bound).
+                }
+            }
+            // Post-inner: b += CHUNK_SIZE * a. CHUNK_SIZE = 22208, a ≤ 65535.
+            assert(CHUNK_SIZE as u32 as int * a as int <= 22208 * 65535) by (nonlinear_arith)
+                requires
+                    CHUNK_SIZE == 22208,
+                    a <= 65535,
+            ;
+            b += CHUNK_SIZE as u32 * a;
+            a_vec.rem_assign(MOD);            // DEVIATION: was `a_vec %= MOD;`
+            b_vec.rem_assign(MOD);            // DEVIATION: was `b_vec %= MOD;`
+            b %= MOD;
+        }
+        // special-case the final chunk because it may be shorter than the rest
+        let remainder_chunk_len = n_aligned - chunk_end;        // length of `remainder_chunk`
+        let n_inner_remainder = remainder_chunk_len / 4;
+        // n_inner_remainder < CHUNK_SIZE/4 = 5552, since remainder_chunk_len < CHUNK_SIZE.
+        proof {
+            assert(remainder_chunk_len < CHUNK_SIZE) by (nonlinear_arith)
+                requires
+                    chunk_end == n_aligned - n_aligned % CHUNK_SIZE,
+                    remainder_chunk_len == n_aligned - chunk_end,
+                    CHUNK_SIZE > 0,
+            ;
+            assert(n_inner_remainder < 5552) by (nonlinear_arith)
+                requires
+                    n_inner_remainder == remainder_chunk_len / 4,
+                    remainder_chunk_len < 22208,
+                    CHUNK_SIZE == 22208,
+            ;
+            assert(n_inner_remainder * 4 <= remainder_chunk_len) by (nonlinear_arith)
+                requires n_inner_remainder == remainder_chunk_len / 4,;
+        }
+        for bj in 0..n_inner_remainder
+            invariant
+                n_inner_remainder < 5552usize,
+                n_inner_remainder * 4 <= remainder_chunk_len,
+                chunk_end + remainder_chunk_len <= bytes.len(),
+                a <= 65535u32,
+                forall|j: int| 0 <= j < 4 ==>
+                    #[trigger] a_vec.0[j] < MOD + bj * 255,
+                forall|j: int| 0 <= j < 4 ==>
+                    #[trigger] b_vec.0[j]
+                        < MOD + bj * (MOD as int) + 255 * bj * (bj + 1) / 2,
+        {
+            assert(bj * 4 + 4 <= n_inner_remainder * 4) by (nonlinear_arith)
+                requires bj < n_inner_remainder,;
+            let off = chunk_end + bj * 4;
+            let val = U32X4::from_bytes(bytes[off], bytes[off + 1],
+                                        bytes[off + 2], bytes[off + 3]);
+            assert(bj * 255 < 5552 * 255) by (nonlinear_arith)
+                requires bj < 5552,;
+            assert forall|j: int| 0 <= j < 4 implies
+                #[trigger] (a_vec.0[j] as int) + (val.0[j] as int) < 0x1_0000_0000 by { }
+            a_vec.add_assign(val);
+            assert(bj * (MOD as int) <= 5551 * (MOD as int)) by (nonlinear_arith)
+                requires bj <= 5551,;
+            assert(255 * bj * (bj + 1) / 2 <= 255 * 5551 * 5552 / 2) by (nonlinear_arith)
+                requires bj <= 5551,;
+            assert((bj + 1) * 255 <= 5552 * 255) by (nonlinear_arith)
+                requires bj <= 5551,;
+            assert forall|j: int| 0 <= j < 4 implies
+                #[trigger] (b_vec.0[j] as int) + (a_vec.0[j] as int) < 0x1_0000_0000 by { }
+            b_vec.add_assign(a_vec);
+            assert((bj + 1) * (MOD as int) == bj * (MOD as int) + (MOD as int))
+                by (nonlinear_arith);
+            assert(255 * (bj + 1) * (bj + 2) / 2
+                   == 255 * bj * (bj + 1) / 2 + 255 * (bj + 1))
+                by (nonlinear_arith);
+            assert forall|j: int| 0 <= j < 4 implies
+                #[trigger] b_vec.0[j] < (MOD as int)
+                    + (bj + 1) * (MOD as int)
+                    + 255 * (bj + 1) * (bj + 2) / 2
+            by { }
+        }
+        // Post-remainder-loop bound: at exit, bj = n_inner_remainder; bounds on
+        // a_vec, b_vec are at their largest values pre-mod-reduction.
+        // a_vec.0[j] < MOD + n_inner_remainder*255 < MOD + 5552*255 < 2^32  ✓
+        // For `b += remainder_chunk_len as u32 * a`: remainder_chunk_len < CHUNK_SIZE
+        // = 22208, a ≤ 65535. So remainder_chunk_len * a < 22208 * 65535 < 1.5 G.
+        // Plus b < MOD = 65521 → < 2^32.
+        assert(remainder_chunk_len < CHUNK_SIZE);
+        assert(remainder_chunk_len as int * a as int <= 22207 * 65535) by (nonlinear_arith)
+            requires
+                remainder_chunk_len < 22208,
+                a <= 65535,
+        ;
+        b += remainder_chunk_len as u32 * a;
+        a_vec.rem_assign(MOD);                // DEVIATION
+        b_vec.rem_assign(MOD);                // DEVIATION
+        b %= MOD;
+
+        // Post-state for combine: a ≤ 65535, b < MOD, a_vec.0[j] < MOD, b_vec.0[j] < MOD.
+        // combine the sub-sum results into the main sum
+        b_vec.mul_assign(4);                  // DEVIATION: was `b_vec *= 4;`
+        // After mul_assign: b_vec.0[j] < 4 * MOD = 262084.
+        // Then add MOD - a_vec.0[1] (≤ MOD), etc.: b_vec.0[1] < 5*MOD, b_vec.0[2] < 6*MOD,
+        // b_vec.0[3] < 7*MOD. All < 7*65521 = 458,647 < 2^32. ✓
+        b_vec.0[1] += MOD - a_vec.0[1];
+        b_vec.0[2] += (MOD - a_vec.0[2]) * 2;
+        b_vec.0[3] += (MOD - a_vec.0[3]) * 3;
+        // Now bound a += a_vec.0[i] and b += b_vec.0[i] in the 4-lane folds.
+        // DEVIATION: original used `for &av in a_vec.0.iter()`/`b_vec.0.iter()`.
+        // Verus doesn't yet specify `[u32; 4]::iter()`, so index by hand.
+        for i in 0..4usize
+            invariant
+                a as int <= 65535 + i * (MOD as int),
+                forall|j: int| 0 <= j < 4 ==> #[trigger] a_vec.0[j] < MOD,
+        {
+            assert(a_vec.0[i as int] < MOD);
+            assert((i + 1) * (MOD as int) == i * (MOD as int) + (MOD as int))
+                by (nonlinear_arith);
+            a += a_vec.0[i];
+        }
+        // Now a ≤ 65535 + 4*MOD = 327,619.
+        // b_vec[0] < 4*MOD; b_vec[1] < 5*MOD; b_vec[2] < 6*MOD; b_vec[3] < 7*MOD.
+        // Sum < 4+5+6+7 = 22, so total += 22*MOD. b < MOD (start)
+        // so end b < MOD + 22*MOD = 23*MOD = 1,506,983 < 2^32.
+        // The b_vec[i] bound at iter i: < (i + 4) * MOD.
+        for i in 0..4usize
+            invariant
+                b as int <= (MOD as int) - 1 + (i * (i + 7)) * (MOD as int) / 2,
+                (b_vec.0[0] as int) < 4 * (MOD as int),
+                (b_vec.0[1] as int) < 5 * (MOD as int),
+                (b_vec.0[2] as int) < 6 * (MOD as int),
+                (b_vec.0[3] as int) < 7 * (MOD as int),
+                i <= 4,
+        {
+            // b_vec.0[i] < (i+4) * MOD; cap by 7*MOD for the overflow check.
+            assert(b_vec.0[i as int] as int <= 7 * (MOD as int));
+            // Need b + b_vec.0[i] < 2^32. Bound: b ≤ (MOD-1) + i*(i+7)/2 * MOD.
+            // At i = 3 (worst): b ≤ MOD - 1 + 15 * MOD = 16*MOD - 1.
+            // + b_vec.0[3] < 7*MOD: total < 23*MOD < 2^32 ✓.
+            assert((i * (i + 7)) / 2 <= 15) by (nonlinear_arith) requires i <= 3,;
+            assert((b as int) + (b_vec.0[i as int] as int) < 0x1_0000_0000);
+            assert(((i + 1) * (i + 8)) * (MOD as int) / 2
+                   == (i * (i + 7)) * (MOD as int) / 2 + (i + 4) * (MOD as int))
+                by (nonlinear_arith);
+            b += b_vec.0[i];
+        }
+
+        // iterate over the remaining few bytes in serial.
+        // DEVIATION: original used `for &byte in remainder.iter()` (slice iter
+        // unsupported in Verus); index instead. `remainder` is the suffix
+        // `bytes[n_aligned..]`, of length `bytes.len() - n_aligned < 4`.
+        // At entry: a < some bound, b < some bound. With ≤ 3 iters of {+255, +a},
+        // a stays < a_in + 3*255, b stays < b_in + 3*a_in + 3*255*3 (sum).
+        // Loose: a_in < 350,000; b_in < 1,600,000; after 3 iters, a < 350,765,
+        // b < 1,600,000 + 3*350,765 < 2,700,000 ≪ 2^32. ✓
+        // n_aligned was bytes.len() - bytes.len() % 4, so bytes.len() - n_aligned < 4.
+        assert(bytes.len() - n_aligned < 4);
+        // After previous combine: a ≤ 65535 + 4*MOD = 327_619; b ≤ 23*MOD - 1.
+        // Tail loop runs ≤ 3 times. Use parameterized bounds keyed on (i - n_aligned).
+        const A_BOUND_IN: u32 = 65535 + 4 * 65521;          // 327_619
+        const A_BOUND_MAX: u32 = A_BOUND_IN + 3 * 256;      // 328_387
+        const B_BOUND_IN: u32 = 23 * 65521 - 1;             // 1_506_982
+        assert(a <= A_BOUND_IN);
+        // Bridge: b loop above guaranteed b ≤ MOD-1 + (4*(4+7))/2 * MOD = 23*MOD - 1 at i=4.
+        assert((4 * (4 + 7)) * (MOD as int) / 2 == 22 * (MOD as int)) by (nonlinear_arith);
+        assert((b as int) <= 23 * (MOD as int) - 1);
+        assert(b <= B_BOUND_IN);
+        for i in n_aligned..bytes.len()
+            invariant
+                bytes.len() - n_aligned <= 3,
+                n_aligned <= i,
+                i <= bytes.len(),
+                (a as int) <= (A_BOUND_IN as int) + (i - n_aligned) * 256,
+                (b as int) <= (B_BOUND_IN as int) + (i - n_aligned) * (A_BOUND_MAX as int),
+        {
+            // Inside the body, i < bytes.len(), so i - n_aligned ≤ bytes.len() - n_aligned - 1 ≤ 2.
+            assert(i - n_aligned <= 2);
+            assert(bytes[i as int] < 256);
+            assert((a as int) + (bytes[i as int] as int) < 0x1_0000_0000);
+            a += u32::from(bytes[i]);
+            // After the += byte: a ≤ A_BOUND_IN + (i - n_aligned + 1)*256 ≤ A_BOUND_MAX.
+            assert((a as int) <= (A_BOUND_IN as int) + (i - n_aligned + 1) * 256);
+            assert((a as int) <= A_BOUND_MAX as int) by (nonlinear_arith)
+                requires
+                    (a as int) <= (A_BOUND_IN as int) + (i - n_aligned + 1) * 256,
+                    i - n_aligned + 1 <= 3,
+                    A_BOUND_MAX as int == A_BOUND_IN as int + 3 * 256,
+            ;
+            // Overflow check: b ≤ B_BOUND_IN + 2 * A_BOUND_MAX, a ≤ A_BOUND_MAX, sum < 2^32.
+            // Need nonlinear arith to upgrade `(i - n_aligned)*X ≤ 2*X` from i-n_aligned ≤ 2.
+            assert((i - n_aligned) * (A_BOUND_MAX as int) <= 2 * (A_BOUND_MAX as int))
+                by (nonlinear_arith)
+                requires
+                    i - n_aligned <= 2,
+                    A_BOUND_MAX as int >= 0,
+            ;
+            assert((b as int) + (a as int) < 0x1_0000_0000);
+            b += a;
+            // Inductive: post b ≤ B_BOUND_IN + (i - n_aligned + 1) * A_BOUND_MAX.
+            assert((i - n_aligned + 1) * (A_BOUND_MAX as int)
+                   == (i - n_aligned) * (A_BOUND_MAX as int) + (A_BOUND_MAX as int))
+                by (nonlinear_arith);
+        }
+
+        self.a = (a % MOD) as u16;
+        self.b = (b % MOD) as u16;
+    }
+}
+
+#[derive(Copy, Clone)]
+struct U32X4([u32; 4]);
+
+impl U32X4 {
+    // DEVIATION: original `fn from(bytes: &[u8]) -> Self` took a &[u8]. Verus
+    // can specify this but it's smoother to pass the four bytes directly
+    // since the call sites now index `bytes` themselves. Semantics identical.
+    fn from_bytes(b0: u8, b1: u8, b2: u8, b3: u8) -> (r: Self)
+        ensures
+            r.0[0] == b0 as u32,
+            r.0[1] == b1 as u32,
+            r.0[2] == b2 as u32,
+            r.0[3] == b3 as u32,
+            forall|j: int| 0 <= j < 4 ==> #[trigger] r.0[j] < 256,
+    {
+        U32X4([
+            u32::from(b0),
+            u32::from(b1),
+            u32::from(b2),
+            u32::from(b3),
+        ])
+    }
+
+    // DEVIATION: trait impls of {AddAssign, RemAssign, MulAssign} replaced
+    // with inherent methods of the same name. Loop bodies converted from
+    // `iter_mut()` to indexed `for i in 0..4` (iter_mut unsupported by Verus).
+    // SPEC additions (not in original): `requires`/`ensures`. These document
+    // the proof obligations on callers that the original Rust code never
+    // wrote down explicitly, but which it *relies* on (no overflow).
+    fn add_assign(&mut self, other: Self)
+        requires
+            forall|j: int| 0 <= j < 4 ==> #[trigger] (old(self).0[j] as int) + (other.0[j] as int) < 0x1_0000_0000,
+        ensures
+            forall|j: int| 0 <= j < 4 ==> #[trigger] final(self).0[j] == old(self).0[j] + other.0[j],
+    {
+        for i in 0..4usize
+            invariant
+                forall|j: int| 0 <= j < 4 ==> #[trigger] (old(self).0[j] as int) + (other.0[j] as int) < 0x1_0000_0000,
+                forall|j: int| 0 <= j < i ==> #[trigger] self.0[j] == old(self).0[j] + other.0[j],
+                forall|j: int| i <= j < 4 ==> #[trigger] self.0[j] == old(self).0[j],
+        {
+            self.0[i] += other.0[i];
+        }
+    }
+
+    fn rem_assign(&mut self, quotient: u32)
+        requires quotient > 0,
+        ensures
+            forall|j: int| 0 <= j < 4 ==> #[trigger] final(self).0[j] == old(self).0[j] % quotient,
+    {
+        for i in 0..4usize
+            invariant
+                quotient > 0,
+                forall|j: int| 0 <= j < i ==> #[trigger] self.0[j] == old(self).0[j] % quotient,
+                forall|j: int| i <= j < 4 ==> #[trigger] self.0[j] == old(self).0[j],
+        {
+            self.0[i] %= quotient;
+        }
+    }
+
+    fn mul_assign(&mut self, rhs: u32)
+        requires
+            forall|j: int| 0 <= j < 4 ==> #[trigger] (old(self).0[j] as int) * (rhs as int) < 0x1_0000_0000,
+        ensures
+            forall|j: int| 0 <= j < 4 ==> #[trigger] final(self).0[j] == old(self).0[j] * rhs,
+    {
+        for i in 0..4usize
+            invariant
+                forall|j: int| 0 <= j < 4 ==> #[trigger] (old(self).0[j] as int) * (rhs as int) < 0x1_0000_0000,
+                forall|j: int| 0 <= j < i ==> #[trigger] self.0[j] == old(self).0[j] * rhs,
+                forall|j: int| i <= j < 4 ==> #[trigger] self.0[j] == old(self).0[j],
+        {
+            self.0[i] *= rhs;
+        }
+    }
+}
+
+} // verus!

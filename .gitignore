@@ -15,3 +15,12 @@ build/
 
 # Claude Code local settings (user-specific)
 .claude/settings.local.json
+
+# Local scratch
+.tmp/
+/hello
+
+# Verus build artifacts
+verus-adler/*.rlib
+verus-adler/target/
+verus-adler/.verus-cache/
