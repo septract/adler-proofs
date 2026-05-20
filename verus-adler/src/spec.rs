@@ -1472,6 +1472,82 @@ pub proof fn inner_loop_mod_eq(
     }
 }
 
+/// Closed spec wrapper for `inner_loop` applied to a prefix of a chunk.
+/// The argument k says "process the first k 4-byte sub-chunks".
+pub closed spec fn inner_state_at(
+    av_in: Seq<nat>, bv_in: Seq<nat>, chunk: Seq<nat>, k: nat
+) -> (Seq<nat>, Seq<nat>) {
+    inner_loop((av_in, bv_in), chunk.take((k * 4) as int))
+}
+
+pub proof fn inner_state_at_zero(
+    av_in: Seq<nat>, bv_in: Seq<nat>, chunk: Seq<nat>
+)
+    ensures inner_state_at(av_in, bv_in, chunk, 0nat) == (av_in, bv_in),
+{
+    reveal(inner_state_at);
+    assert(chunk.take(0int) =~= Seq::<nat>::empty());
+    assert(0nat * 4 == 0);
+}
+
+/// Step: inner_state_at(k+1) == inner_step(inner_state_at(k), chunk[k*4..(k+1)*4]).
+pub proof fn inner_state_at_step(
+    av_in: Seq<nat>, bv_in: Seq<nat>, chunk: Seq<nat>, k: nat
+)
+    requires
+        av_in.len() == 4, bv_in.len() == 4,
+        (k + 1) * 4 <= chunk.len(),
+    ensures
+        inner_state_at(av_in, bv_in, chunk, (k + 1) as nat)
+            == inner_step(inner_state_at(av_in, bv_in, chunk, k),
+                          chunk.subrange(k as int * 4, (k as int + 1) * 4)),
+{
+    reveal(inner_state_at);
+    // inner_loop on chunk.take((k+1)*4) = inner_loop(inner_loop on chunk.take(k*4), chunk.subrange(k*4, (k+1)*4))
+    let prefix = chunk.take((k * 4) as int);
+    let nextfour = chunk.subrange(k as int * 4, (k as int + 1) * 4);
+    assert(k * 4 <= chunk.len()) by (nonlinear_arith)
+        requires (k + 1) * 4 <= chunk.len(),;
+    assert(prefix.len() == k * 4);
+    assert(prefix.len() % 4 == 0) by (nonlinear_arith) requires prefix.len() == k * 4,;
+    assert(k as int * 4 <= (k as int + 1) * 4) by (nonlinear_arith);
+    assert((k as int + 1) * 4 <= chunk.len()) by (nonlinear_arith)
+        requires (k + 1) * 4 <= chunk.len(),;
+    assert(nextfour.len() == (k as int + 1) * 4 - k as int * 4);
+    assert(nextfour.len() == 4) by (nonlinear_arith)
+        requires nextfour.len() == (k as int + 1) * 4 - k as int * 4,;
+    // chunk.take((k+1)*4) == prefix + nextfour
+    assert(((k + 1) * 4) as int == k as int * 4 + 4) by (nonlinear_arith);
+    assert(chunk.take(((k + 1) * 4) as int) =~= prefix + nextfour);
+    // Apply inner_loop_append:
+    inner_loop_append((av_in, bv_in), prefix, nextfour);
+    // inner_loop(inner_loop((av_in, bv_in), prefix), nextfour)
+    //   = inner_loop(inner_state_at(av_in, bv_in, chunk, k), nextfour)
+    // inner_loop on a 4-byte chunk = inner_step.
+    let mid_state = inner_loop((av_in, bv_in), prefix);
+    inner_loop_len4((av_in, bv_in), prefix);
+    assert(mid_state.0.len() == 4);
+    assert(mid_state.1.len() == 4);
+    // inner_loop(mid_state, nextfour) = inner_step(mid_state, nextfour.take(4))
+    //   since nextfour.len() == 4: it takes 4, processes them, then iterates on nextfour.skip(4) which is empty.
+    assert(nextfour.take(4) =~= nextfour);
+    assert(nextfour.skip(4) =~= Seq::<nat>::empty());
+    // unfolding inner_loop: nextfour.len() >= 4 so takes recursion branch
+    //   inner_loop(mid_state, nextfour)
+    //     = inner_loop(inner_step(mid_state, nextfour.take(4)), nextfour.skip(4))
+    //     = inner_loop(inner_step(mid_state, nextfour), empty)
+    //     = inner_step(mid_state, nextfour)
+    let post_step = inner_step(mid_state, nextfour.take(4));
+    assert(nextfour.take(4) == nextfour);
+    assert(post_step == inner_step(mid_state, nextfour));
+    assert(inner_loop(mid_state, nextfour) == inner_loop(post_step, nextfour.skip(4)));
+    assert(inner_loop(post_step, Seq::<nat>::empty()) == post_step);
+    assert(nextfour.skip(4) == Seq::<nat>::empty());
+    assert(inner_loop(post_step, nextfour.skip(4)) == post_step);
+    assert(inner_loop(mid_state, nextfour) == post_step);
+    assert(inner_loop(mid_state, nextfour) == inner_step(mid_state, nextfour));
+}
+
 /// Closed spec wrapper for `outer_loop` applied to a prefix. Closed so SMT
 /// doesn't pay for unfolding outer_loop when used in loop invariants.
 /// Use `outer_state_at_zero` and `outer_state_at_step` to reason about it.
