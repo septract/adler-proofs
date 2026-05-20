@@ -29,7 +29,10 @@ impl Adler32 {
             // OPEN: Theorem 1 — `(final(self).a, final(self).b) == compute_pure(old(self), bytes@)`.
             // Once proved, combine with `spec::compute_pure_eq_spec` (which IS proved)
             // to get the full `final == adler_spec` correctness.
-            // Requires tracking compute_pure-state through every loop in this function.
+            // Architecture: introduce ghost variables tracking each phase of
+            // compute_pure (raw, main_bytes, remainder, chunked, rem_chunk,
+            // outer_chunks, the (b1, av1, bv1) post-outer-loop state, etc.) and
+            // thread them through the existing panic-freedom loop invariants.
     {
         // The basic algorithm is, for every byte:
         //   a = (a + byte) % MOD
