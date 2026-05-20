@@ -9,7 +9,10 @@
 //! starting from `(self.a, self.b)`.
 
 use vstd::prelude::*;
-use vstd::arithmetic::div_mod::{lemma_mod_bound, lemma_add_mod_noop, lemma_mod_adds};
+use vstd::arithmetic::div_mod::{
+    lemma_mod_bound, lemma_add_mod_noop, lemma_mod_adds,
+    lemma_mul_mod_noop_left, lemma_mul_mod_noop_right, lemma_mul_mod_noop_general,
+};
 
 verus! {
 
@@ -123,6 +126,26 @@ pub open spec fn inner_loop_chunks(
         init
     } else {
         inner_loop_chunks(inner_step(init, chunks[0]), chunks.skip(1))
+    }
+}
+
+/// `inner_loop_chunks` preserves length-4 vectors.
+pub proof fn inner_loop_chunks_len4(
+    init: (Seq<nat>, Seq<nat>),
+    chunks: Seq<Seq<nat>>,
+)
+    requires init.0.len() == 4, init.1.len() == 4,
+    ensures
+        inner_loop_chunks(init, chunks).0.len() == 4,
+        inner_loop_chunks(init, chunks).1.len() == 4,
+    decreases chunks.len(),
+{
+    if chunks.len() == 0 {
+    } else {
+        let step = inner_step(init, chunks[0]);
+        assert(step.0.len() == 4);
+        assert(step.1.len() == 4);
+        inner_loop_chunks_len4(step, chunks.skip(1));
     }
 }
 
@@ -1154,7 +1177,352 @@ proof fn cancel_add_mod_int(x: int, y: int, e: int, m: int)
     }
 }
 
-/// Helper: weighted_sum of (singleton + lane(rest, i)).
+/// Total byte-sum equals sum of lane sums, for chunks of length-4 elements.
+/// (Lean: `flat_sum_eq_lane_sums`.)
+pub proof fn flat_sum_eq_lane_sums(chunks: Seq<Seq<nat>>)
+    requires forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures
+        seq_sum(chunks.flatten())
+            == seq_sum(lane(chunks, 0))
+                + seq_sum(lane(chunks, 1))
+                + seq_sum(lane(chunks, 2))
+                + seq_sum(lane(chunks, 3)),
+    decreases chunks.len(),
+{
+    if chunks.len() == 0 {
+        assert(chunks.flatten() =~= Seq::<nat>::empty());
+        assert(lane(chunks, 0) =~= Seq::<nat>::empty());
+        assert(lane(chunks, 1) =~= Seq::<nat>::empty());
+        assert(lane(chunks, 2) =~= Seq::<nat>::empty());
+        assert(lane(chunks, 3) =~= Seq::<nat>::empty());
+    } else {
+        let c = chunks[0];
+        let rest = chunks.skip(1);
+        assert(chunks.contains(c));
+        assert(c.len() == 4);
+        assert(forall|c2: Seq<nat>| rest.contains(c2) ==> chunks.contains(c2));
+        flat_sum_eq_lane_sums(rest);
+        assert(chunks =~= seq![c] + rest);
+        assert(chunks.flatten() =~= c + rest.flatten());
+        lane_cons(c, rest, 0);
+        lane_cons(c, rest, 1);
+        lane_cons(c, rest, 2);
+        lane_cons(c, rest, 3);
+        // seq_sum of c == c[0] + c[1] + c[2] + c[3]
+        assert(c =~= seq![c[0], c[1], c[2], c[3]]);
+        seq_sum_quad(c[0], c[1], c[2], c[3]);
+        assert(seq_sum(c) == c[0] + c[1] + c[2] + c[3]);
+        // seq_sum_append: seq_sum(c + rest.flatten()) == seq_sum(c) + seq_sum(rest.flatten())
+        seq_sum_append(c, rest.flatten());
+        // sum of cons:
+        sum_cons_len4(c[0], rest, 0);
+        sum_cons_len4(c[1], rest, 1);
+        sum_cons_len4(c[2], rest, 2);
+        sum_cons_len4(c[3], rest, 3);
+    }
+}
+
+/// seq_sum distributes over concat.
+pub proof fn seq_sum_append(xs: Seq<nat>, ys: Seq<nat>)
+    ensures seq_sum(xs + ys) == seq_sum(xs) + seq_sum(ys),
+    decreases xs.len(),
+{
+    if xs.len() == 0 {
+        assert(xs + ys =~= ys);
+    } else {
+        let app = xs + ys;
+        assert(app[0] == xs[0]);
+        assert(app.skip(1) =~= xs.skip(1) + ys);
+        seq_sum_append(xs.skip(1), ys);
+    }
+}
+
+/// Inner-loop + combine, starting from zero state. Captures the "no outer
+/// chunks" case where we process `chunks` through the inner loop, then run
+/// the combination block. Result matches trailing_loop on the flattened bytes
+/// mod MOD. (Lean: `inner_combine_from_zero`.)
+pub proof fn inner_combine_from_zero(
+    a: nat, b: nat, chunks: Seq<Seq<nat>>
+)
+    requires forall|c: Seq<nat>| chunks.contains(c) ==> c.len() == 4,
+    ensures
+        ({
+            let av0 = Seq::new(4, |k: int| 0nat);
+            let bv0 = Seq::new(4, |k: int| 0nat);
+            let (av, bv) = inner_loop_chunks((av0, bv0), chunks);
+            let av_m = vec_mod(av);
+            let bv_m = vec_mod(bv);
+            let n: nat = (chunks.len() * 4) as nat;
+            let b_pre: nat = (b + n * a) % adler_mod();
+            let (a_post, b_post) = combine(a, b_pre, av_m, bv_m);
+            a_post % adler_mod() == trailing_loop((a, b), chunks.flatten()).0 % adler_mod()
+            && b_post % adler_mod() == trailing_loop((a, b), chunks.flatten()).1 % adler_mod()
+        }),
+{
+    let av0 = Seq::new(4, |k: int| 0nat);
+    let bv0 = Seq::new(4, |k: int| 0nat);
+    assert(av0.len() == 4);
+    assert(bv0.len() == 4);
+    inner_loop_chunks_len4((av0, bv0), chunks);
+    let (av, bv) = inner_loop_chunks((av0, bv0), chunks);
+    assert(av.len() == 4);
+    assert(bv.len() == 4);
+    let av_m = vec_mod(av);
+    let bv_m = vec_mod(bv);
+    let n: nat = (chunks.len() * 4) as nat;
+    let b_pre: nat = (b + n * a) % adler_mod();
+    let (a_post, b_post) = combine(a, b_pre, av_m, bv_m);
+    let flat = chunks.flatten();
+    let m = adler_mod();
+    // Foundation facts.
+    flatten_length_of_all_len4(chunks);
+    assert(flat.len() == 4 * chunks.len());
+    assert(n == 4 * chunks.len()) by (nonlinear_arith) requires n == chunks.len() * 4,;
+    // Lane closed forms (zero init):
+    inner_loop_zero_init(chunks, 0);
+    inner_loop_zero_init(chunks, 1);
+    inner_loop_zero_init(chunks, 2);
+    inner_loop_zero_init(chunks, 3);
+    // av[i] == seq_sum(lane(chunks, i)); bv[i] == weighted_sum(lane(chunks, i))
+    let av_0 = av[0]; let av_1 = av[1]; let av_2 = av[2]; let av_3 = av[3];
+    let bv_0 = bv[0]; let bv_1 = bv[1]; let bv_2 = bv[2]; let bv_3 = bv[3];
+    let la_0 = seq_sum(lane(chunks, 0));
+    let la_1 = seq_sum(lane(chunks, 1));
+    let la_2 = seq_sum(lane(chunks, 2));
+    let la_3 = seq_sum(lane(chunks, 3));
+    let lw_0 = weighted_sum(lane(chunks, 0));
+    let lw_1 = weighted_sum(lane(chunks, 1));
+    let lw_2 = weighted_sum(lane(chunks, 2));
+    let lw_3 = weighted_sum(lane(chunks, 3));
+    assert(av_0 == la_0 && av_1 == la_1 && av_2 == la_2 && av_3 == la_3);
+    assert(bv_0 == lw_0 && bv_1 == lw_1 && bv_2 == lw_2 && bv_3 == lw_3);
+    // vec_mod definitions: av_m[i] == av[i] % MOD
+    assert(av_m[0] == av_0 % m);
+    assert(av_m[1] == av_1 % m);
+    assert(av_m[2] == av_2 % m);
+    assert(av_m[3] == av_3 % m);
+    assert(bv_m[0] == bv_0 % m);
+    assert(bv_m[1] == bv_1 % m);
+    assert(bv_m[2] == bv_2 % m);
+    assert(bv_m[3] == bv_3 % m);
+    // av_m[i] < MOD (required by combine_b_correct)
+    lemma_mod_bound(av_0 as int, m as int);
+    lemma_mod_bound(av_1 as int, m as int);
+    lemma_mod_bound(av_2 as int, m as int);
+    lemma_mod_bound(av_3 as int, m as int);
+    lemma_mod_bound(bv_0 as int, m as int);
+    lemma_mod_bound(bv_1 as int, m as int);
+    lemma_mod_bound(bv_2 as int, m as int);
+    lemma_mod_bound(bv_3 as int, m as int);
+    assert(forall|i: int| 0 <= i < 4 ==> av_m[i] < m);
+    // ----- a-part -----
+    // a_post = a + sum_i av_m[i]
+    // imp_loop_fst: trailing_loop((a,b), flat).0 = a + seq_sum(flat)
+    // We want: a_post % MOD == (a + seq_sum(flat)) % MOD
+    // i.e., sum_i av_m[i] ≡ seq_sum(flat) (mod MOD)
+    // Now seq_sum(flat) = seq_sum(lane 0) + ... + seq_sum(lane 3) = la_0+la_1+la_2+la_3
+    // and av_m[i] ≡ av[i] = la_i (mod MOD). Done.
+    trailing_loop_fst((a, b), flat);
+    let r_a = trailing_loop((a, b), flat).0 as int;
+    assert(r_a == (a + seq_sum(flat)) as int);
+    flat_sum_eq_lane_sums(chunks);
+    // seq_sum(flat) == la_0 + la_1 + la_2 + la_3
+    assert(seq_sum(flat) == la_0 + la_1 + la_2 + la_3);
+    // a_post % m == (a + la_0 + la_1 + la_2 + la_3) % m
+    sum_mod_chain(a, av_0, av_1, av_2, av_3, m);
+    // Now establishes (a + av_m[0]+...+av_m[3]) % m == (a + av_0+...+av_3) % m
+    assert(a_post == a + av_m[0] + av_m[1] + av_m[2] + av_m[3]);
+    assert(a_post % m == (a + av_0 + av_1 + av_2 + av_3) % m);
+    assert((a + av_0 + av_1 + av_2 + av_3) % m
+            == (a + la_0 + la_1 + la_2 + la_3) % m);  // because av_i == la_i
+    assert(r_a % (m as int) == ((a + la_0 + la_1 + la_2 + la_3) as int) % (m as int))
+        by (nonlinear_arith) requires r_a == (a + seq_sum(flat)) as int,
+                                       seq_sum(flat) == la_0 + la_1 + la_2 + la_3,;
+    assert(a_post % m == trailing_loop((a, b), flat).0 % m);
+    // ----- b-part -----
+    // imp_loop_snd: trailing_loop((a,b), flat).1 = b + flat.len() * a + weighted_sum(flat)
+    trailing_loop_snd((a, b), flat);
+    let r_b = trailing_loop((a, b), flat).1;
+    assert(r_b == b + flat.len() * a + weighted_sum(flat));
+    // flat.len() == n
+    assert(flat.len() as int == n as int);
+    // weighted_sum(flat) bound via the heart lemma:
+    flat_weighted_sum_eq_lanes(chunks);
+    // ws(flat) + 1*la_1 + 2*la_2 + 3*la_3 == 4 * (lw_0+lw_1+lw_2+lw_3)
+    // i.e., ws(flat) == 4 * (lw_0+lw_1+lw_2+lw_3) - (la_1 + 2*la_2 + 3*la_3)  [as int]
+    // We want b_post % m == (b + n*a + ws(flat)) % m.
+    // combine_b_correct with w = ws(flat):
+    //   needs (4 * (bv_m[0]+...+bv_m[3])) % m == (w + 1*av_m[1] + 2*av_m[2] + 3*av_m[3]) % m
+    //   Plug bv_m[i] == bv_i % m, av_m[i] == av_i % m:
+    //     LHS = (4 * (bv_0%m + bv_1%m + bv_2%m + bv_3%m)) % m
+    //         ≡ (4 * (bv_0+bv_1+bv_2+bv_3)) % m  (modular)
+    //         ≡ (4 * (lw_0+lw_1+lw_2+lw_3)) % m   (bv_i == lw_i)
+    //     RHS = (ws(flat) + 1*(av_1%m) + 2*(av_2%m) + 3*(av_3%m)) % m
+    //         ≡ (ws(flat) + 1*av_1 + 2*av_2 + 3*av_3) % m  (modular)
+    //         ≡ (ws(flat) + 1*la_1 + 2*la_2 + 3*la_3) % m   (av_i == la_i)
+    //     Equal by the heart lemma (with mod applied).
+    let w = weighted_sum(flat);
+    // Heart lemma — gives w + la_1 + 2*la_2 + 3*la_3 == 4 * (lw_0 + lw_1 + lw_2 + lw_3).
+    assert(w + 1 * la_1 + 2 * la_2 + 3 * la_3 == 4 * (lw_0 + lw_1 + lw_2 + lw_3));
+    // Build h_id_mod precondition for combine_b_correct.
+    h_id_mod_helper(av_m, bv_m, av, bv, lw_0, lw_1, lw_2, lw_3, la_1, la_2, la_3, w);
+    combine_b_correct(a, b_pre, w, av_m, bv_m);
+    // b_post % m == (b_pre + w) % m == ((b + n*a) % m + w) % m == (b + n*a + w) % m
+    assert(b_pre == (b + n * a) % m);
+    lemma_add_mod_noop(b_pre as int, w as int, m as int);
+    // ((b + n*a) % m + w) % m == ((b + n*a) + w) % m
+    lemma_mod_add_eq_helper(b + n * a, w, m);
+    // (b + n*a + w) % m == (b + n*a + ws(flat)) % m
+    // r_b = b + flat.len() * a + ws(flat) = b + n*a + w (since flat.len() == n)
+    assert(flat.len() == n);
+    assert(r_b == b + n * a + w);
+    // Conclude
+    assert(b_post % m == r_b % m);
+}
+
+/// (a + s0 + s1 + s2 + s3) % m == (a + (s0 % m) + (s1 % m) + (s2 % m) + (s3 % m)) % m.
+proof fn sum_mod_chain(a: nat, s0: nat, s1: nat, s2: nat, s3: nat, m: nat)
+    requires m > 0,
+    ensures
+        (a + s0 + s1 + s2 + s3) % m == (a + (s0 % m) + (s1 % m) + (s2 % m) + (s3 % m)) % m,
+{
+    let mi = m as int;
+    let a_i = a as int;
+    // Replace s0 with s0 % m: (a + s0 + R) % m == (a + (s0%m) + R) % m where R = s1+s2+s3.
+    let r = (s1 + s2 + s3) as int;
+    swap_one_term(a_i + r, s0 as int, mi);
+    // Now we have (a + s0 + s1 + s2 + s3) % m == (a + s1 + s2 + s3 + (s0%m)) % m.
+    // Repeat for s1, s2, s3.
+    let r1 = (a as int) + (s0 % m) as int + (s2 + s3) as int;
+    swap_one_term(r1, s1 as int, mi);
+    let r2 = (a as int) + (s0 % m) as int + (s1 % m) as int + (s3 as int);
+    swap_one_term(r2, s2 as int, mi);
+    let r3 = (a as int) + (s0 % m) as int + (s1 % m) as int + (s2 % m) as int;
+    swap_one_term(r3, s3 as int, mi);
+}
+
+/// (a + b) % m == (a + (b % m)) % m
+proof fn swap_one_term(a: int, b: int, m: int)
+    requires m > 0,
+    ensures (a + b) % m == (a + (b % m)) % m,
+{
+    // Trick: write the LHS as ((a % m) + (b % m)) % m via lemma_add_mod_noop,
+    // and the RHS the same way.
+    lemma_add_mod_noop(a, b, m);
+    lemma_add_mod_noop(a, b % m, m);
+    lemma_mod_bound(b, m);
+    assert((b % m) % m == b % m) by (nonlinear_arith) requires b % m < m, m > 0,;
+}
+
+/// (x + y) % m == ((x % m) + y) % m  [direct via lemma_add_mod_noop]
+proof fn lemma_mod_add_eq_helper(x: nat, y: nat, m: nat)
+    requires m > 0,
+    ensures ((x % m) + y) % m == (x + y) % m,
+{
+    // lemma_add_mod_noop: ((x%m) + (y%m)) % m == (x+y) % m
+    lemma_add_mod_noop(x as int, y as int, m as int);
+    // Apply same to (x%m, y): (((x%m)%m) + (y%m)) % m == ((x%m) + y) % m
+    lemma_add_mod_noop((x % m) as int, y as int, m as int);
+    // (x%m) % m == x%m since x%m < m
+    lemma_mod_bound(x as int, m as int);
+    assert((x % m) % m == x % m) by (nonlinear_arith) requires x % m < m, m > 0,;
+}
+
+/// Builds the modular vector identity needed by `combine_b_correct`, given:
+/// - av_m, bv_m are vec_mod of av, bv (from inner_loop_chunks from zero)
+/// - bv_i == lw_i (from inner_loop_zero_init), av_i == la_i (likewise)
+/// - flat_weighted_sum_eq_lanes gives w + la_1 + 2*la_2 + 3*la_3 == 4*(lw_0+...+lw_3)
+proof fn h_id_mod_helper(
+    av_m: Seq<nat>, bv_m: Seq<nat>, av: Seq<nat>, bv: Seq<nat>,
+    lw_0: nat, lw_1: nat, lw_2: nat, lw_3: nat,
+    la_1: nat, la_2: nat, la_3: nat, w: nat
+)
+    requires
+        av_m.len() == 4, bv_m.len() == 4, av.len() == 4, bv.len() == 4,
+        forall|i: int| 0 <= i < 4 ==> av_m[i] == av[i] % adler_mod(),
+        forall|i: int| 0 <= i < 4 ==> bv_m[i] == bv[i] % adler_mod(),
+        bv[0] == lw_0, bv[1] == lw_1, bv[2] == lw_2, bv[3] == lw_3,
+        av[1] == la_1, av[2] == la_2, av[3] == la_3,
+        w + 1 * la_1 + 2 * la_2 + 3 * la_3 == 4 * (lw_0 + lw_1 + lw_2 + lw_3),
+    ensures
+        (4 * (bv_m[0] + bv_m[1] + bv_m[2] + bv_m[3])) % adler_mod()
+            == (w + 1 * av_m[1] + 2 * av_m[2] + 3 * av_m[3]) % adler_mod(),
+{
+    let m = adler_mod();
+    // LHS:
+    //   4 * (bv_m[0] + bv_m[1] + bv_m[2] + bv_m[3])
+    // = 4 * (lw_0 % m + lw_1 % m + lw_2 % m + lw_3 % m)
+    // ≡ 4 * (lw_0 + lw_1 + lw_2 + lw_3) (mod m)
+    // = w + 1*la_1 + 2*la_2 + 3*la_3
+    // ≡ w + 1*(la_1 % m) + 2*(la_2 % m) + 3*(la_3 % m) (mod m)
+    // = w + 1*av_m[1] + 2*av_m[2] + 3*av_m[3]
+    // = RHS
+    //
+    // Use lemma_add_mod_noop chains.
+    let lhs_pre = 4 * (lw_0 + lw_1 + lw_2 + lw_3);
+    let lhs_act = 4 * (bv_m[0] + bv_m[1] + bv_m[2] + bv_m[3]);
+    let rhs_pre = w + 1 * la_1 + 2 * la_2 + 3 * la_3;
+    let rhs_act = w + 1 * av_m[1] + 2 * av_m[2] + 3 * av_m[3];
+    assert(lhs_pre == rhs_pre);
+    // lhs_act ≡ lhs_pre (mod m) by sum_mod_chain.
+    sum_mod_chain(0, bv[0], bv[1], bv[2], bv[3], m);
+    assert((0 + bv[0] + bv[1] + bv[2] + bv[3]) % m
+            == (0 + (bv[0] % m) + (bv[1] % m) + (bv[2] % m) + (bv[3] % m)) % m);
+    assert((lw_0 + lw_1 + lw_2 + lw_3) % m
+            == (bv_m[0] + bv_m[1] + bv_m[2] + bv_m[3]) % m);
+    // Multiply by 4 (preserves mod equivalence — for both sides).
+    lemma_mod_mul_eq(lw_0 + lw_1 + lw_2 + lw_3, bv_m[0] + bv_m[1] + bv_m[2] + bv_m[3], 4, m);
+    assert(lhs_pre % m == lhs_act % m);
+    // rhs_act ≡ rhs_pre (mod m).
+    rhs_mod_chain_helper(w, la_1, la_2, la_3, av_m[1], av_m[2], av_m[3], m);
+    assert(rhs_pre % m == rhs_act % m);
+    // Conclude.
+    assert(lhs_act % m == rhs_act % m);
+}
+
+/// k * x ≡ k * y (mod m) given x ≡ y (mod m).
+proof fn lemma_mod_mul_eq(x: nat, y: nat, k: nat, m: nat)
+    requires m > 0, x % m == y % m,
+    ensures (k * x) % m == (k * y) % m,
+{
+    // (k * x) % m == (k * (x % m)) % m  by lemma_mul_mod_noop_right
+    lemma_mul_mod_noop_right(k as int, x as int, m as int);
+    lemma_mul_mod_noop_right(k as int, y as int, m as int);
+}
+
+/// (w + 1 * a1 + 2 * a2 + 3 * a3) % m == (w + 1 * (a1%m) + 2 * (a2%m) + 3 * (a3%m)) % m.
+proof fn rhs_mod_chain_helper(w: nat, a1: nat, a2: nat, a3: nat, am1: nat, am2: nat, am3: nat, m: nat)
+    requires m > 0, am1 == a1 % m, am2 == a2 % m, am3 == a3 % m,
+    ensures
+        (w + 1 * a1 + 2 * a2 + 3 * a3) % m == (w + 1 * am1 + 2 * am2 + 3 * am3) % m,
+{
+    assert(1 * a1 == a1);
+    assert(1 * am1 == am1);
+    // First, establish (k * a_i) % m == (k * am_i) % m for k = 2, 3.
+    lemma_mul_mod_noop_right(2, a2 as int, m as int);
+    lemma_mul_mod_noop_right(2, am2 as int, m as int);
+    lemma_mod_bound(a2 as int, m as int);
+    assert(am2 % m == am2) by (nonlinear_arith) requires am2 < m, m > 0,;
+    assert((2 * a2) % m == (2 * am2) % m);
+    lemma_mul_mod_noop_right(3, a3 as int, m as int);
+    lemma_mul_mod_noop_right(3, am3 as int, m as int);
+    lemma_mod_bound(a3 as int, m as int);
+    assert(am3 % m == am3) by (nonlinear_arith) requires am3 < m, m > 0,;
+    assert((3 * a3) % m == (3 * am3) % m);
+    // Apply sum_mod_chain to both sides:
+    sum_mod_chain(w, a1, 2 * a2, 3 * a3, 0, m);
+    sum_mod_chain(w, am1, 2 * am2, 3 * am3, 0, m);
+    // The chain produces equalities of the form:
+    //   (w + s0 + s1 + s2 + 0) % m == (w + (s0%m) + (s1%m) + (s2%m) + (0%m)) % m
+    // For a-side: s0=a1, s1=2*a2, s2=3*a3, mods: (a1%m, (2*a2)%m, (3*a3)%m, 0).
+    // For am-side: s0=am1, s1=2*am2, s2=3*am3, mods: (am1%m, (2*am2)%m, (3*am3)%m, 0).
+    // We have: a1%m == am1; am1%m == am1 (since am1 < m); (2*a2)%m == (2*am2)%m; (3*a3)%m == (3*am3)%m.
+    assert(a1 % m == am1);
+    assert(am1 % m == am1) by (nonlinear_arith) requires am1 < m, m > 0,;
+    // So the two RHS of sum_mod_chain are equal:
+    //   (w + (a1%m) + (2*a2)%m + (3*a3)%m + 0) % m == (w + (am1%m) + (2*am2)%m + (3*am3)%m + 0) % m
+    // Both equal: (w + am1 + (2*am2)%m + (3*am3)%m + 0) % m.
+}
 proof fn ws_cons_len4(x: nat, rest: Seq<Seq<nat>>, i: int)
     requires
         0 <= i < 4,
