@@ -1,31 +1,54 @@
-//! Line-for-line port of `deps/adler/src/algo.rs`. Each change from the
-//! original is marked with a `// DEVIATION:` comment.
+//! Near-line-for-line port of `deps/adler/src/algo.rs`, carrying the proof
+//! that `Adler32::compute` is panic-free and matches the byte-at-a-time
+//! Adler-32 spec from `crate::spec`.
 //!
 //! The original file is preserved untouched in `deps/adler/src/algo.rs` —
-//! diff against it to see precisely what changed.
-
-// DEVIATION: original had `use std::ops::{AddAssign, MulAssign, RemAssign};`
-// plus trait impls of those for `U32X4`, used via `+=`, `%=`, `*=` in `compute`.
-// Verus refuses overloaded op-assignment ("does not yet support overloaded
-// op-assignment operator"), so we convert the trait impls to *inherent*
-// methods named `add_assign`, `rem_assign`, `mul_assign` and call them by
-// method syntax at the use sites. Semantics are identical.
+//! diff against it to see precisely what changed. Each surface deviation is
+//! marked inline with a `// DEVIATION:` comment. The deviations are
+//! mechanical (e.g. operator-overload traits → inherent methods, iterator-
+//! based for-loops → indexed for-loops); they're tabulated in the README.
+//!
+//! ## Proof structure inside `compute`
+//!
+//! The function body proves two layered correctness properties simultaneously
+//! via loop invariants:
+//!
+//! - **Panic freedom**: every `+`/`*`/`%`/`[]` discharges its overflow / bounds
+//!   check. The tight spot is the inner accumulator loop, where `b_vec[j]`
+//!   reaches `MOD + bj·MOD + 255·bj·(bj+1)/2` ≤ ~4.29 G against `u32::MAX`.
+//! - **Theorem 1 (refinement)**: `(self.a, self.b)` matches
+//!   `spec::compute_pure((old.a, old.b), bytes@)` at exit. Tracked via ghost
+//!   variables `outer_state_at(ci)` / `inner_state_at(bj)` /
+//!   `trailing_state_at(i - n_aligned)` — closed spec wrappers from
+//!   `crate::spec` whose zero/step/full unfold lemmas advance the spec state
+//!   one loop-body at a time.
+//!
+//! Composing Theorem 1 with `spec::compute_pure_eq_spec` (Theorem 2) yields
+//! the bottom-line `(self.a, self.b) == adler_spec(...)` ensures clause.
+//!
+//! The function carries three verifier attributes:
+//! - `rlimit(600)` — bumps the SMT resource budget.
+//! - `spinoff_prover` — splits each loop into its own SMT query.
+//! - `loop_isolation(false)` — lets loop bodies see function-level ghost-var
+//!   definitions, which is required for the spec invariants.
 
 use crate::Adler32;
 use crate::spec::{
-    adler_mod, adler_run, adler_spec, adler_step, adler_run_snoc, compute_pure,
-    compute_pure_eq_spec, chunk_size, inner_step, inner_loop, inner_loop_chunks,
-    outer_step, outer_loop, trailing_step, trailing_loop, combine, vec_mod,
-    chunks_of, chunks_of_chunks_len, chunks_of_flatten, chunks_of_len,
-    chunks_of_index, inner_loop_len4, inner_loop_chunks_len4, outer_loop_len4,
-    outer_state_at, outer_state_at_zero, outer_state_at_step, outer_state_at_full,
-    inner_state_at, inner_state_at_zero, inner_state_at_step, inner_state_at_full,
-    trailing_state_at, trailing_state_at_zero, trailing_state_at_step,
-    trailing_state_at_full,
+    // Constants and base specs that appear in `compute`'s contract and proof.
+    adler_mod, adler_spec, chunk_size, chunks_of,
+    // Pure model — referenced by Theorem-1 invariants and the final composition.
+    compute_pure, compute_pure_eq_spec,
+    inner_loop, outer_loop, trailing_loop, combine, vec_mod,
+    // Length / structural lemmas on `chunks_of` and `inner_loop`.
+    chunks_of_chunks_len, chunks_of_index, chunks_of_len, inner_loop_len4,
+    // Closed spec wrappers for ghost-state tracking (with their unfold lemmas).
+    outer_state_at, outer_state_at_full, outer_state_at_step, outer_state_at_zero,
+    inner_state_at, inner_state_at_full, inner_state_at_step, inner_state_at_zero,
+    trailing_state_at, trailing_state_at_full, trailing_state_at_step,
+    trailing_state_at_zero,
 };
 use vstd::arithmetic::div_mod::lemma_mod_bound;
-
-use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
+use vstd::prelude::*;
 
 verus! {
 
@@ -45,6 +68,7 @@ impl Adler32 {
             (final(self).a as nat, final(self).b as nat)
                 == adler_spec((old(self).a as nat, old(self).b as nat), bytes@),
     {
+        // ----- Ghost: spec-side view of the input, matching compute_pure's let-chain -----
         let ghost a_init: nat = self.a as nat;
         let ghost b_init: nat = self.b as nat;
         let ghost raw: Seq<nat> = bytes@.map_values(|x: u8| x as nat);
@@ -59,11 +83,11 @@ impl Adler32 {
         let ghost av0_g: Seq<nat> = Seq::new(4, |i: int| 0nat);
         let ghost bv0_g: Seq<nat> = Seq::new(4, |i: int| 0nat);
         proof {
-            assert(raw.len() == bytes@.len());
-            assert(bytes@.len() == bytes.len());
-            assert(raw.len() == bytes.len());
+            // From `wf()`: initial lanes are reduced mod MOD.
             assert(a_init < adler_mod());
             assert(b_init < adler_mod());
+            // bytes@ and raw track the same length.
+            assert(raw.len() == bytes.len());
         }
         // The basic algorithm is, for every byte:
         //   a = (a + byte) % MOD
@@ -111,6 +135,10 @@ impl Adler32 {
         // This technique is described in-depth (here:)[https://software.intel.com/content/www/us/\
         // en/develop/articles/fast-computation-of-fletcher-checksums.html]
 
+        // =====================================================================
+        // Phase A — initialization. Lift the u16 state into u32 accumulators
+        // and zero out the U32X4 lanes.
+        // =====================================================================
         const MOD: u32 = 65521;
         const CHUNK_SIZE: usize = 5552 * 4;
 
@@ -167,6 +195,11 @@ impl Adler32 {
             assert(bv0_g.len() == 4);
         }
 
+        // =====================================================================
+        // Phase B — outer chunk loop. Each iteration processes CHUNK_SIZE bytes
+        // through the inner accumulator + a deferred-mod reduction. The Theorem-1
+        // invariant ties (b, a_vec, b_vec) to `outer_state_at(.., ci)`.
+        // =====================================================================
         // iterate over CHUNK_SIZE bytes at a time
         for ci in 0..n_chunks
             invariant
@@ -470,6 +503,13 @@ impl Adler32 {
                 assert(b as nat == (b_before_post + chunk_size() * a_init) % adler_mod());
             }
         }
+        // =====================================================================
+        // Phase C — remainder chunk loop + post-rem mod reduction.
+        // Processes the < CHUNK_SIZE bytes between chunk_end and n_aligned, in
+        // 4-byte sub-chunks. Theorem-1 invariant uses `inner_state_at` over
+        // `rem_chunk_g`. After the loop and the post-rem reductions, ghost vars
+        // `av3_g`, `bv3_g`, `b2_g` capture the spec's post-Phase-C state.
+        // =====================================================================
         // special-case the final chunk because it may be shorter than the rest
         let remainder_chunk_len = n_aligned - chunk_end;        // length of `remainder_chunk`
         let n_inner_remainder = remainder_chunk_len / 4;
@@ -660,8 +700,13 @@ impl Adler32 {
             assert(b as nat == b2_g);
         }
 
+        // =====================================================================
+        // Phase D — combine. b_vec scaled by 4 and adjusted by (MOD − av[i])·i;
+        // then the four-lane folds add a_vec and b_vec into the scalars a, b.
+        // Theorem-1 invariants on the two 4-iter loops track partial sums; at
+        // exit (a, b) match `combine(a_init, b2_g, av3_g, bv3_g) == (a4_g, b4_g)`.
+        // =====================================================================
         // Post-state for combine: a ≤ 65535, b < MOD, a_vec.0[j] < MOD, b_vec.0[j] < MOD.
-        // combine the sub-sum results into the main sum
         b_vec.mul_assign(4);                  // DEVIATION: was `b_vec *= 4;`
         // After mul_assign: b_vec.0[j] < 4 * MOD = 262084.
         // Then add MOD - a_vec.0[1] (≤ MOD), etc.: b_vec.0[1] < 5*MOD, b_vec.0[2] < 6*MOD,
@@ -765,6 +810,11 @@ impl Adler32 {
             assert(combine(a_init, b2_g, av3_g, bv3_g) == (a4_g, b4_g));
         }
 
+        // =====================================================================
+        // Phase E — scalar tail loop. Runs ≤ 3 iters over the bytes past
+        // n_aligned. Theorem-1 invariant uses `trailing_state_at(i - n_aligned)`
+        // to track (a, b) against `trailing_loop` on `remainder_g`.
+        // =====================================================================
         // iterate over the remaining few bytes in serial.
         // DEVIATION: original used `for &byte in remainder.iter()` (slice iter
         // unsupported in Verus); index instead. `remainder` is the suffix
@@ -846,9 +896,12 @@ impl Adler32 {
                 by (nonlinear_arith);
         }
 
-        // After tail loop, (a, b) match trailing_loop on full remainder.
+        // =====================================================================
+        // Phase F — final mod-cast + Theorem 1 + Theorem 2 composition.
+        // =====================================================================
         proof {
-            // i == bytes.len() at exit; (i - n_aligned) == remainder_g.len()
+            // At tail-loop exit, i == bytes.len(); the trailing-state ghost
+            // covers the full remainder. Tie back to compute_pure.
             trailing_state_at_full(a4_g, b4_g, remainder_g);
             assert((a as nat, b as nat) == trailing_loop((a4_g, b4_g), remainder_g));
         }
