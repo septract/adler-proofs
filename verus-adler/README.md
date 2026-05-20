@@ -60,7 +60,7 @@ Each is marked in source with a `// DEVIATION:` comment.
   4-iter folds, and scalar-tail loop. The 4.29 G upper bound on `b_vec[j]`
   during the chunked inner loop (tightest spot in the whole proof — value is
   4,294,733,753 against u32::MAX = 4,294,967,295) verifies.
-- [~] Milestone 3: functional correctness — **architecture in place**.
+- [~] Milestone 3: functional correctness — **Theorem 2 done; Theorem 1 open**.
   - [x] `Adler32::wf()` predicate (`a, b < MOD`).
   - [x] `wf()` preserved by `compute` and `write_slice` (falls out of the
     final `(a % MOD) as u16` cast plus panic freedom).
@@ -68,12 +68,42 @@ Each is marked in source with a `// DEVIATION:` comment.
   - [x] `inner_step`, `inner_loop`, `outer_step`, `outer_loop`,
     `trailing_step`, `trailing_loop`, `combine`, `chunks_of`, `compute_pure`
     — pure functional model mirroring the chunked algorithm.
-  - [x] `adler_run_snoc` helper (running spec from a growing prefix).
+  - [x] **Theorem 2 (algebraic equivalence)** —
+    `compute_pure(init, bytes) == adler_spec(init, bytes)` proved
+    (`spec::compute_pure_eq_spec`, `203 verified, 0 errors`).
+    Proof chain (each with a `// (Lean: <name>.)` cross-reference):
+    - foundation: `trailing_step_mod_eq`, `trailing_loop_mod_eq`,
+      `adler_run_eq_trailing_loop_mod[_of_lt]`, `adler_run_lt_mod`,
+      `trailing_loop_append`, `trailing_loop_fst`, `trailing_loop_snd`,
+      `trailing_loop_four`
+    - sum/weight: `seq_sum`, `weighted_sum`, `weighted_sum_append`,
+      `weighted_sum_quad`, `seq_sum_quad`, `seq_sum_append`,
+      `flat_sum_eq_lane_sums`
+    - lane structure: `lane`, `lane_length`, `lane_cons`,
+      `flatten_length_of_all_len4`
+    - inner loop machinery: `inner_loop_chunks` + `inner_loop_len4` +
+      `inner_loop_append` + `inner_loop_mod_eq` (flat) plus the chunks-version
+      `inner_loop_chunks_len4` / `_append` / `inner_step_foldl_mod_eq`,
+      and `inner_loop_chunks_eq_flat` connecting the two
+    - lane equivalence: `inner_loop_lane_eq`, `inner_loop_zero_init`
+    - **the heart**: `flat_weighted_sum_eq_lanes` (the vector→scalar identity,
+      same algebra as Lean's `flat_weighted_sum_eq_lanes` — Verus' SMT
+      doesn't auto-distribute `(n+1)·(c0+c1+c2+c3)` so we factor in pairs)
+    - modular combine: `adjustment_collapses_mod`, `combine_b_correct`,
+      `inner_combine_from_zero`, `inner_combine_trailing_from_zero`
+    - chunks_of: `chunks_of_chunks_len`, `chunks_of_flatten`
+    - outer chunks: `outer_loop_collapse` (+ `outer_loop_len4`,
+      `flatten_length_of_all_len4_cs`)
+    - short case: `compute_pure_eq_spec_short` (bytes.len() < CHUNK_SIZE)
+    - full theorem: `compute_pure_eq_spec`
+    - modular plumbing: `sum_mod_chain`, `swap_one_term`, `lemma_mod_mul_eq`,
+      `lemma_mod_add_eq_helper`, `rhs_mod_chain_helper`, `h_id_mod_helper`,
+      `h_id_mod_helper_via_inner_main`, `cancel_add_mod_int` — most use
+      vstd's `lemma_add_mod_noop` / `lemma_mul_mod_noop_right` / `lemma_mod_bound`
   - [ ] **Theorem 1 (refinement)**: `compute` matches `compute_pure`.
-    Requires ghost-mirroring each phase through invariants. Estimated
-    150-250 lines.
-  - [ ] **Theorem 2 (algebraic)**: `compute_pure == adler_spec` (under wf).
-    Bulk of the work; see `src/spec.rs` for the proof-chain roadmap (analogs
-    of Lean's `flat_weighted_sum_eq_lanes`, `combine_b_correct`, etc.).
-    Estimated 300-500 lines of Verus, mechanical port from the ~1300-line
-    Lean `Correctness.lean`.
+    Architecture is in place: `compute`'s `ensures` clause shows where the
+    statement goes; the proof requires ghost-mirroring each phase of
+    `compute_pure` through `compute`'s existing loop invariants. The
+    panic-freedom invariants form a substrate to build on. Once done,
+    composing with Theorem 2 yields full correctness. Substantial work
+    remaining — comparable to the second half of Lean's `Correctness.lean`.

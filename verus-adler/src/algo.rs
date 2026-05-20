@@ -12,7 +12,10 @@
 // method syntax at the use sites. Semantics are identical.
 
 use crate::Adler32;
-use crate::spec::{adler_mod, adler_run, adler_spec, adler_step, adler_run_snoc, compute_pure};
+use crate::spec::{
+    adler_mod, adler_run, adler_spec, adler_step, adler_run_snoc, compute_pure,
+    compute_pure_eq_spec, chunk_size,
+};
 
 use vstd::prelude::*; // DEVIATION: needed for `verus!` macro and slice spec.
 
@@ -23,12 +26,10 @@ impl Adler32 {
         requires old(self).wf(),
         ensures
             final(self).wf(),
-            // TODO Milestone 3-4: full refinement to `compute_pure`. Currently
-            // we only assert well-formedness is preserved (a, b < MOD post-call).
-            // The spec correspondence is:
-            //   (final(self).a as nat, final(self).b as nat)
-            //       == compute_pure((old(self).a as nat, old(self).b as nat), bytes@),
-            // which requires tracking compute_pure-state through every loop.
+            // OPEN: Theorem 1 — `(final(self).a, final(self).b) == compute_pure(old(self), bytes@)`.
+            // Once proved, combine with `spec::compute_pure_eq_spec` (which IS proved)
+            // to get the full `final == adler_spec` correctness.
+            // Requires tracking compute_pure-state through every loop in this function.
     {
         // The basic algorithm is, for every byte:
         //   a = (a + byte) % MOD
