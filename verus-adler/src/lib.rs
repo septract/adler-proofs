@@ -48,7 +48,8 @@ impl Adler32 {
         requires old(self).wf(),
         ensures
             final(self).wf(),
-            // TODO Milestone 3-4: full spec ensures.
+            (final(self).a as nat, final(self).b as nat)
+                == adler_spec((old(self).a as nat, old(self).b as nat), bytes@),
     {
         self.compute(bytes);
     }

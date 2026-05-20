@@ -37,10 +37,13 @@ impl Adler32 {
         requires old(self).wf(),
         ensures
             final(self).wf(),
-            // Theorem 1: compute matches compute_pure. Composes with Theorem 2
-            // (spec::compute_pure_eq_spec) to give full final == adler_spec.
+            // Theorem 1: compute matches compute_pure.
             (final(self).a as nat, final(self).b as nat)
                 == compute_pure((old(self).a as nat, old(self).b as nat), bytes@),
+            // FULL CORRECTNESS: compute matches the byte-at-a-time adler_spec.
+            // Follows from Theorem 1 + Theorem 2 (spec::compute_pure_eq_spec).
+            (final(self).a as nat, final(self).b as nat)
+                == adler_spec((old(self).a as nat, old(self).b as nat), bytes@),
     {
         let ghost a_init: nat = self.a as nat;
         let ghost b_init: nat = self.b as nat;
@@ -890,6 +893,8 @@ impl Adler32 {
             assert(self.a as nat == (a % MOD) as nat);
             assert(self.b as nat == (b % MOD) as nat);
             assert(cp == (a5_g % adler_mod(), b5_g % adler_mod()));
+            // Apply Theorem 2 to derive the adler_spec correspondence.
+            compute_pure_eq_spec((a_init, b_init), bytes@);
         }
     }
 }
