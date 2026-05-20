@@ -1490,6 +1490,19 @@ pub proof fn inner_state_at_zero(
     assert(0nat * 4 == 0);
 }
 
+/// inner_state_at full unfold: at k = chunk.len() / 4, equals inner_loop on full chunk.
+pub proof fn inner_state_at_full(
+    av_in: Seq<nat>, bv_in: Seq<nat>, chunk: Seq<nat>, k: nat
+)
+    requires k * 4 == chunk.len(),
+    ensures
+        inner_state_at(av_in, bv_in, chunk, k)
+            == inner_loop((av_in, bv_in), chunk),
+{
+    reveal(inner_state_at);
+    assert(chunk.take((k * 4) as int) =~= chunk);
+}
+
 /// Step: inner_state_at(k+1) == inner_step(inner_state_at(k), chunk[k*4..(k+1)*4]).
 pub proof fn inner_state_at_step(
     av_in: Seq<nat>, bv_in: Seq<nat>, chunk: Seq<nat>, k: nat

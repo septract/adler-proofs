@@ -19,6 +19,7 @@ use crate::spec::{
     chunks_of, chunks_of_chunks_len, chunks_of_flatten, chunks_of_len,
     chunks_of_index, inner_loop_len4, inner_loop_chunks_len4, outer_loop_len4,
     outer_state_at, outer_state_at_zero, outer_state_at_step,
+    inner_state_at, inner_state_at_zero, inner_state_at_step, inner_state_at_full,
 };
 use vstd::arithmetic::div_mod::lemma_mod_bound;
 
@@ -197,6 +198,47 @@ impl Adler32 {
             let chunk_base = ci * CHUNK_SIZE;
             assert((n_chunks - ci) * CHUNK_SIZE == n_chunks * CHUNK_SIZE - ci * CHUNK_SIZE) by (nonlinear_arith);
             assert(chunk_base + CHUNK_SIZE <= chunk_end);
+            // Ghost: capture the spec inputs for this outer iteration's inner loop.
+            let ghost outer_state_ci = outer_state_at(a_init, b_init, av0_g, bv0_g,
+                                                       outer_chunks_g, ci as int);
+            let ghost av_in_ci: Seq<nat> = outer_state_ci.1;
+            let ghost bv_in_ci: Seq<nat> = outer_state_ci.2;
+            proof {
+                // Establish outer_chunks_g.len() == n_chunks so we can index ci.
+                lemma_mod_bound(main_len_g as int, chunk_size() as int);
+                assert(chunk_rem_g <= main_len_g) by (nonlinear_arith)
+                    requires chunk_rem_g == main_len_g % chunk_size(), chunk_size() > 0,;
+                assert(chunked_g.len() == chunked_len_g);
+                assert(chunked_len_g % chunk_size() == 0) by (nonlinear_arith)
+                    requires
+                        chunked_len_g + chunk_rem_g == main_len_g,
+                        chunk_rem_g == main_len_g % chunk_size(),
+                        chunk_size() > 0,
+                ;
+                chunks_of_len(chunked_g, chunk_size());
+                assert(outer_chunks_g.len() == chunked_g.len() / chunk_size());
+                assert(chunked_len_g == (n_chunks as nat) * (CHUNK_SIZE as nat))
+                    by (nonlinear_arith)
+                    requires
+                        chunked_len_g == chunk_end as nat,
+                        n_chunks * CHUNK_SIZE == chunk_end,
+                ;
+                assert(chunked_len_g / chunk_size() == n_chunks as nat) by (nonlinear_arith)
+                    requires
+                        chunked_len_g == (n_chunks as nat) * (CHUNK_SIZE as nat),
+                        chunk_size() == CHUNK_SIZE as nat,
+                        CHUNK_SIZE > 0,
+                ;
+                assert(outer_chunks_g.len() == n_chunks as nat);
+                assert((ci as nat) < outer_chunks_g.len());
+                // Before the inner loop: inner_state_at(.., 0) == (av_in_ci, bv_in_ci).
+                inner_state_at_zero(av_in_ci, bv_in_ci, outer_chunks_g[ci as int]);
+                assert(inner_state_at(av_in_ci, bv_in_ci,
+                                       outer_chunks_g[ci as int], 0nat)
+                       == (av_in_ci, bv_in_ci));
+                assert(av_in_ci.len() == 4);
+                assert(bv_in_ci.len() == 4);
+            }
             for bj in 0..n_inner_per_chunk
                 invariant
                     n_inner_per_chunk == 5552usize,
@@ -208,6 +250,16 @@ impl Adler32 {
                     forall|j: int| 0 <= j < 4 ==>
                         #[trigger] b_vec.0[j]
                             < MOD + bj * (MOD as int) + 255 * bj * (bj + 1) / 2,
+                    // Theorem 1 inner-loop invariants.
+                    av_in_ci.len() == 4, bv_in_ci.len() == 4,
+                    inner_state_at(av_in_ci, bv_in_ci, outer_chunks_g[ci as int], bj as nat).0.len() == 4,
+                    inner_state_at(av_in_ci, bv_in_ci, outer_chunks_g[ci as int], bj as nat).1.len() == 4,
+                    forall|j: int| 0 <= j < 4 ==>
+                        #[trigger] a_vec.0[j] as nat
+                            == inner_state_at(av_in_ci, bv_in_ci, outer_chunks_g[ci as int], bj as nat).0[j],
+                    forall|j: int| 0 <= j < 4 ==>
+                        #[trigger] b_vec.0[j] as nat
+                            == inner_state_at(av_in_ci, bv_in_ci, outer_chunks_g[ci as int], bj as nat).1[j],
             {
                 // Offset arithmetic: bj*4 + 4 ≤ n_inner_per_chunk*4 = CHUNK_SIZE.
                 assert(bj * 4 + 4 <= n_inner_per_chunk * 4) by (nonlinear_arith)
@@ -267,6 +319,72 @@ impl Adler32 {
                     // Algebra above tells us: target == old bound + (MOD + (bj+1)*255)
                     // And post-call b_vec.0[j] < (old b_vec bound) + (new a_vec[j] bound).
                 }
+                // Theorem 1: advance inner_state_at(..., bj) → inner_state_at(..., bj+1).
+                proof {
+                    let chunk_g_ci = outer_chunks_g[ci as int];
+                    // bj < n_inner_per_chunk = 5552, and (bj+1)*4 <= chunk_g_ci.len() == CHUNK_SIZE = 5552*4.
+                    assert(chunk_g_ci.len() == CHUNK_SIZE as nat) by {
+                        chunks_of_chunks_len(chunked_g, chunk_size());
+                        // outer_chunks_g[ci as int] is in outer_chunks_g
+                        assert(outer_chunks_g.contains(chunk_g_ci)) by {
+                            // Need: ci as int < outer_chunks_g.len()
+                            // (We established this earlier.)
+                            assert(outer_chunks_g[ci as int] == chunk_g_ci);
+                        }
+                        assert(chunk_g_ci.len() == chunk_size());
+                        assert(chunk_size() == CHUNK_SIZE as nat);
+                    }
+                    assert((bj + 1) * 4 <= chunk_g_ci.len()) by (nonlinear_arith)
+                        requires
+                            bj < n_inner_per_chunk,
+                            n_inner_per_chunk == 5552,
+                            chunk_g_ci.len() == CHUNK_SIZE as nat,
+                            CHUNK_SIZE == 5552 * 4,
+                    ;
+                    inner_state_at_step(av_in_ci, bv_in_ci, chunk_g_ci, bj as nat);
+                    // inner_state_at(.., bj+1) == inner_step(inner_state_at(.., bj), chunk_g_ci.subrange(bj*4, (bj+1)*4))
+                    let four = chunk_g_ci.subrange(bj as int * 4, (bj as int + 1) * 4);
+                    // four[j] = chunk_g_ci[bj*4 + j] = bytes[chunk_base + bj*4 + j] as nat
+                    //         = bytes[off + j] as nat = val.0[j] as nat
+                    // First: chunk_g_ci == raw.subrange(ci*CS, (ci+1)*CS)
+                    chunks_of_index(chunked_g, chunk_size(), ci as int);
+                    assert(chunked_g == raw.take(chunked_len_g as int));
+                    // outer_chunks_g[ci] == chunked_g.subrange(ci*CS, (ci+1)*CS)
+                    assert(chunk_g_ci == chunked_g.subrange(ci as int * (chunk_size() as int),
+                                                             (ci as int + 1) * (chunk_size() as int)));
+                    // chunk_g_ci[k] = chunked_g[ci*CS + k] for 0 <= k < CS
+                    // chunked_g[i] = raw[i] for 0 <= i < chunked_len_g
+                    // raw[i] = bytes[i] as nat
+                    // So chunk_g_ci[k] = bytes[ci*CS + k] as nat = bytes[chunk_base + k] as nat
+                    // four[j] = chunk_g_ci[bj*4 + j] = bytes[chunk_base + bj*4 + j] as nat = bytes[off + j] as nat
+                    assert(off == chunk_base + bj * 4);
+                    assert forall|j: int| 0 <= j < 4 implies four[j] == bytes[off + j] as nat by {
+                        assert(four[j] == chunk_g_ci[bj as int * 4 + j]);
+                        assert(chunk_g_ci[bj as int * 4 + j]
+                                == chunked_g[ci as int * (chunk_size() as int) + bj as int * 4 + j]);
+                        // chunked_g[i] == raw[i] for valid i
+                        assert(chunked_g[ci as int * (chunk_size() as int) + bj as int * 4 + j]
+                                == raw[ci as int * (chunk_size() as int) + bj as int * 4 + j]);
+                        // raw[i] == bytes[i] as nat
+                        assert(raw[ci as int * (chunk_size() as int) + bj as int * 4 + j]
+                                == bytes[ci as int * (chunk_size() as int) + bj as int * 4 + j] as nat);
+                        // chunk_size() == CHUNK_SIZE; chunk_base == ci * CHUNK_SIZE; off == chunk_base + bj*4
+                        assert(ci as int * (chunk_size() as int) == chunk_base as int) by (nonlinear_arith)
+                            requires
+                                chunk_base == ci * CHUNK_SIZE,
+                                chunk_size() == CHUNK_SIZE as nat,
+                        ;
+                        assert(ci as int * (chunk_size() as int) + bj as int * 4 + j == off as int + j);
+                    }
+                    assert forall|j: int| 0 <= j < 4 implies val.0[j] as nat == four[j] by {
+                        assert(val.0[j] == bytes[off + j] as u32);
+                        assert(val.0[j] as nat == bytes[off + j] as nat);
+                    }
+                    // Now: inner_step(state, four) advances. The body did:
+                    //   a_vec.add_assign(val) — a_vec.0[j] = old + val.0[j]
+                    //   b_vec.add_assign(a_vec) — b_vec.0[j] = old + new a_vec.0[j]
+                    // This matches inner_step on `four`.
+                }
             }
             // Post-inner: b += CHUNK_SIZE * a. CHUNK_SIZE = 22208, a ≤ 65535.
             assert(CHUNK_SIZE as u32 as int * a as int <= 22208 * 65535) by (nonlinear_arith)
@@ -274,6 +392,25 @@ impl Adler32 {
                     CHUNK_SIZE == 22208,
                     a <= 65535,
             ;
+            // At end of inner loop: a_vec.0[j] as nat == inner_state_at(.., n_inner_per_chunk).0[j].
+            // Establish a_vec, b_vec match inner_loop on the full chunk.
+            proof {
+                let chunk_g_ci = outer_chunks_g[ci as int];
+                // chunk_g_ci.take(n_inner_per_chunk * 4) == chunk_g_ci since len matches.
+                assert(chunk_g_ci.len() == chunk_size()) by {
+                    chunks_of_chunks_len(chunked_g, chunk_size());
+                    assert(outer_chunks_g.contains(chunk_g_ci));
+                }
+                assert(n_inner_per_chunk * 4 == chunk_size()) by (nonlinear_arith)
+                    requires
+                        n_inner_per_chunk == 5552,
+                        chunk_size() == 5552 * 4,
+                ;
+                assert(chunk_g_ci.take((n_inner_per_chunk * 4) as int) =~= chunk_g_ci);
+                inner_state_at_full(av_in_ci, bv_in_ci, chunk_g_ci, n_inner_per_chunk as nat);
+                assert(inner_state_at(av_in_ci, bv_in_ci, chunk_g_ci, n_inner_per_chunk as nat)
+                       == inner_loop((av_in_ci, bv_in_ci), chunk_g_ci));
+            }
             // Snapshot b before the post-inner updates, to track the spec transition.
             let ghost b_before_post: nat = b as nat;
             b += CHUNK_SIZE as u32 * a;
