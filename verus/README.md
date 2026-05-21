@@ -1,9 +1,8 @@
-# verus-adler
+# verus/ — Verus proof of Adler-32
 
-Parallel Verus verification of the Adler-32 implementation in `deps/adler/`,
-done as a comparative-difficulty exercise against the Lean+Aeneas proof in
-`proofs/Adler/`. Both verify the same algorithm against the same byte-at-a-time
-specification.
+Verus side of the case study. Verifies `deps/adler/`'s `Adler32::compute`
+against the byte-at-a-time Adler-32 spec. Companion to the Lean+Aeneas proof
+in `lean/Adler/`; see the top-level `README.md` for the broader comparison.
 
 ## Result
 
@@ -135,7 +134,7 @@ itself and vstd is:
 
 ## Comparison with the Lean+Aeneas proof
 
-| | Lean+Aeneas (`proofs/Adler/`) | Verus (this crate) |
+| | Lean+Aeneas (`lean/Adler/`) | Verus (this crate) |
 |---|---|---|
 | Panic freedom (`PanicFreedom.lean`) | ~1080 lines | ~250 lines of annotation in `algo.rs` |
 | Algebraic correctness (`Correctness.lean`'s Theorem 2 part) | ~1300 lines | ~2950 lines in `spec.rs` |

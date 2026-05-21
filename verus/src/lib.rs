@@ -1,6 +1,6 @@
 //! Adler-32 — Verus verification port of `deps/adler`.
 //!
-//! Parallel to the Lean+Aeneas proof in `proofs/Adler/`. Verifies the same
+//! Parallel to the Lean+Aeneas proof in `lean/Adler/`. Verifies the same
 //! algorithm against the same byte-at-a-time specification, using Verus.
 //!
 //! - `src/lib.rs` — the public `Adler32` API: `new()`, `checksum()`,

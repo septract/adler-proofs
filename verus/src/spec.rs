@@ -5,7 +5,7 @@
 //! 1. **`adler_spec`** — the textbook byte-at-a-time mod-MOD formula. This is
 //!    what we ultimately verify against. State is `(a, b): (nat, nat)` and one
 //!    step is `a := (a + byte) % 65521; b := (b + a) % 65521`. Matches
-//!    `adler32_spec` in `proofs/Adler/Correctness.lean`.
+//!    `adler32_spec` in `lean/Adler/Correctness.lean`.
 //!
 //! 2. **`compute_pure`** — a pure functional model of the *chunked vectorized*
 //!    algorithm in `crate::algo::compute`. Same outer/inner loop structure,
@@ -31,7 +31,7 @@
 //! ## Lean cross-reference
 //!
 //! Every nontrivial lemma carries a `// (Lean: <name>.)` comment pointing to
-//! its analog in `proofs/Adler/Correctness.lean`. The Verus structure
+//! its analog in `lean/Adler/Correctness.lean`. The Verus structure
 //! parallels the Lean one almost lemma-for-lemma; where my naming diverges
 //! (e.g. Verus `trailing_loop` = Lean `imp_loop`), the comment notes it.
 
@@ -297,7 +297,7 @@ pub open spec fn chunks_of(s: Seq<nat>, n: nat) -> Seq<Seq<nat>>
 // ============================================================================
 // Foundation lemmas for compute_pure_eq_spec.
 //
-// Ported from `proofs/Adler/Correctness.lean`. Each lemma keeps the Lean name
+// Ported from `lean/Adler/Correctness.lean`. Each lemma keeps the Lean name
 // (or close to it) so the correspondence is easy to track. Where my Verus
 // `trailing_loop` plays the role of Lean's `imp_loop`, the Lean name appears
 // in a comment.

@@ -1,12 +1,9 @@
-name = "aeneas-demo"
-defaultTargets = ["Memcmp", "Adler"]
+name = "adler-lean"
+defaultTargets = ["Adler"]
 
 [[require]]
 name = "aeneas"
 path = "../../aeneas/backends/lean"
-
-[[lean_lib]]
-name = "Memcmp"
 
 [[lean_lib]]
 name = "Adler"

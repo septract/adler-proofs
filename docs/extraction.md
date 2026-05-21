@@ -46,7 +46,7 @@ git apply ../../docs/adler-extraction.patch
 cd deps/adler && charon cargo --preset=aeneas --dest-file=../../out/adler.llbc
 cd ../..
 aeneas -backend lean -loops-to-rec out/adler.llbc \
-       -dest proofs -subdir Adler -split-files -namespace Adler
+       -dest lean -subdir Adler -split-files -namespace Adler
 ```
 
 The `-loops-to-rec` flag is required: it produces `partial_fixpoint` recursive
