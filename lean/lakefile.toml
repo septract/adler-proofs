@@ -1,9 +1,13 @@
 name = "adler-lean"
 defaultTargets = ["Adler"]
 
+# Aeneas backend for Lean. Pinned to a specific commit for reproducibility;
+# bump together with `lean-toolchain` when upgrading.
 [[require]]
 name = "aeneas"
-path = "../../aeneas/backends/lean"
+git = "https://github.com/AeneasVerif/aeneas.git"
+rev = "5fc8fdf2"
+subDir = "backends/lean"
 
 [[lean_lib]]
 name = "Adler"

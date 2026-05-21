@@ -1,5 +1,8 @@
 # Adler-32: a two-prover formal-verification case study
 
+Released under [BSD 3-Clause](LICENSE).
+
+
 End-to-end correctness proof for the
 [`adler`](https://crates.io/crates/adler) crate's `Adler32::compute` —
 verified twice, once with **Lean + Aeneas** and once with **Verus**, against
@@ -69,13 +72,18 @@ release `0.2026.05.17.e479cce`.
 
 ```bash
 cd lean
-lake build
+lake update            # one-time: fetches Aeneas + mathlib at the pinned commits
+lake build             # → builds Adler.lean and dependencies; takes a few minutes
 ```
 
-Requires Lean 4 and Aeneas (cloned at `../../aeneas/` per
-`lean/lakefile.toml`; adjust the path if your layout differs). The proof
-files are Aeneas-generated `Funs.lean`/`Types.lean` plus hand-written
-`PanicFreedom.lean` and `Correctness.lean`.
+Requires Lean 4 (per `lean/lean-toolchain`) and `elan`. `lake update` resolves
+the Aeneas dependency from
+[`github.com/AeneasVerif/aeneas`](https://github.com/AeneasVerif/aeneas) at
+the commit pinned in `lake-manifest.json`; no manual checkout needed.
+
+The proof files split into Aeneas-generated `Funs.lean`/`Types.lean` (regenerable
+from `deps/adler/` per [`docs/extraction.md`](docs/extraction.md)) and
+hand-written `PanicFreedom.lean` / `Correctness.lean`.
 
 ### Re-extracting from adler source
 
